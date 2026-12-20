@@ -318,6 +318,12 @@ export const ProductionTargetsModal: React.FC<ProductionTargetsModalProps> = ({
     e.target.value = '';
     if (!file) return;
 
+    const MAX_JSON_BYTES = 10 * 1024 * 1024;
+    if (file.size <= 0 || file.size > MAX_JSON_BYTES || !file.name.toLowerCase().endsWith('.json')) {
+      setErrorMsg('فایل انتخاب‌شده باید با پسوند .json و حداکثر حجم ۱۰ مگابایت باشد.');
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = () => {
       try {

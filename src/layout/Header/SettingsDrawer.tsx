@@ -161,7 +161,9 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
   });
 
   const [zoomLevel, setZoomLevel] = useState<number>(() => {
-    return Number(localStorage.getItem('enms_font_scale')) || 100;
+    const raw = Number(localStorage.getItem('enms_font_scale'));
+    if (!Number.isFinite(raw) || raw <= 0) return 100;
+    return Math.min(200, Math.max(50, raw));
   });
 
   const gasCalorificValue = (settings as any).gasCalorificValue ?? 8600;
@@ -177,21 +179,22 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
 
   // اعمال قطعی و بلادرنگ اندازه فونت و زوم به کل نرم‌افزار
   const applyFontScale = (val: number) => {
-    setZoomLevel(val);
-    localStorage.setItem('enms_font_scale', val.toString());
+    const clamped = Number.isFinite(val) ? Math.min(200, Math.max(50, val)) : 100;
+    setZoomLevel(clamped);
+    localStorage.setItem('enms_font_scale', clamped.toString());
 
     const root = document.documentElement;
     const body = document.body;
 
     // ۱. متد Zoom فیزیکی (پشتیبانی‌شده در Chromium و Electron)
-    (root.style as any).zoom = `${val}%`;
+    (root.style as any).zoom = `${clamped}%`;
 
     // ۲. اعمال پشتیبان روی فونت ریشه و بادی
-    root.style.fontSize = `${(val / 100) * 16}px`;
-    body.style.fontSize = `${val}%`;
-    root.style.setProperty('--font-scale-percent', `${val}%`);
+    root.style.fontSize = `${(clamped / 100) * 16}px`;
+    body.style.fontSize = `${clamped}%`;
+    root.style.setProperty('--font-scale-percent', `${clamped}%`);
 
-    updateSettings({ zoomLevel: val } as any);
+    updateSettings({ zoomLevel: clamped } as any);
   };
 
   // اعمال پوسته صنعتی به صورت زنده

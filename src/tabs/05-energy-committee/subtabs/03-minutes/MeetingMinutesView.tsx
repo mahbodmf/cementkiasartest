@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import { FISCAL_QUARTERS } from '../../../../utils/fiscalYearUtils';
+import { sanitizeSafeUrl } from '../../../../utils/securityUtils';
 import {
   safeFetchGovernanceJson,
   DEFAULT_COMMITTEE_MEMBERS,
@@ -549,13 +550,22 @@ export const MeetingMinutesView: React.FC = () => {
                             <span className="text-[10px] text-[var(--color-text-muted)] font-mono block">{att.size}</span>
                           </div>
                         </div>
-                        <a
-                          href={att.url || '#'}
-                          className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
-                          title="مشاهده / دریافت فایل"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </a>
+                        {(() => {
+                          const safeUrl = sanitizeSafeUrl(att.url);
+                          if (!safeUrl || safeUrl === '#') return null;
+                          const isExternal = /^https?:\/\//i.test(safeUrl);
+                          return (
+                            <a
+                              href={safeUrl}
+                              target={isExternal ? '_blank' : undefined}
+                              rel={isExternal ? 'noopener noreferrer' : undefined}
+                              className="p-1 text-[var(--color-text-muted)] hover:text-[var(--color-primary)]"
+                              title="مشاهده / دریافت فایل"
+                            >
+                              <ExternalLink className="w-3.5 h-3.5" />
+                            </a>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>

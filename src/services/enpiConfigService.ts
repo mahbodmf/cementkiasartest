@@ -9,6 +9,7 @@ import {
 } from '../tabs/04-energy-performance/subtabs/enpis/enpiCalculations';
 import { getDaysInJalaliMonth } from './calendar/jalaliEngine';
 import { safeFetchPublicJson } from './configService';
+import { safeJsonParse } from '../utils/securityUtils';
 
 export const ENPI_CONFIG_URL = '/data/04-energy-performance/enpi-config.json';
 export const ENPI_CONFIG_STORAGE_KEY = 'enms_enpi_config_v1';
@@ -562,7 +563,7 @@ export function saveEnpiConfigOverride(updatedConfig: EnpiConfig): EnpiConfig {
 export function restoreEnpiConfigFromArchiveJson(rawJsonText: string): EnpiConfig {
   let parsed: any;
   try {
-    parsed = JSON.parse(rawJsonText);
+    parsed = safeJsonParse(rawJsonText);
   } catch {
     throw new Error('فایل انتخاب‌شده دارای ساختار معتبر JSON نیست.');
   }

@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import { EnMSMasterDataset, ThemeMode } from '../../types';
 import { toPersianDigits } from '../../utils/persianUtils';
+import { sanitizeCsvCell } from '../../utils/securityUtils';
 import { contextData } from '../../data/contextSeuData';
 
 interface DatasetViewerModalProps {
@@ -116,9 +117,9 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
 
   const exportCSV = () => {
     if (!rawRows.length) return;
-    const header = columns.join(',');
+    const header = columns.map(sanitizeCsvCell).join(',');
     const rows = rawRows.map((r) =>
-      columns.map((c) => JSON.stringify(r[c] ?? '')).join(',')
+      columns.map((c) => sanitizeCsvCell(r[c])).join(',')
     );
     const csvContent = '\uFEFF' + [header, ...rows].join('\n'); // Add BOM for Excel UTF-8 Persian
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
@@ -129,6 +130,7 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   return (

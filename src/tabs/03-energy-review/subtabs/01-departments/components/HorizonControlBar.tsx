@@ -16,6 +16,12 @@ import {
   X,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../../utils/persianUtils';
+import {
+  sanitizeCsvCell,
+  safeJsonParse,
+  validateUploadFile,
+  MAX_JSON_IMPORT_BYTES,
+} from '../../../../../utils/securityUtils';
 
 export type TimeHorizonType =
   | 'fiscal_year'
@@ -200,36 +206,60 @@ export const HorizonControlBar: React.FC<HorizonControlBarProps> = ({
       d.electricityMwh,
       d.naturalGasNm3 || 0,
     ]);
-    const csvContent = '\uFEFF' + [headers.join(','), ...rows.map((r: any[]) => r.join(','))].join('\n');
+    const csvContent =
+      '\uFEFF' +
+      [
+        headers.map(sanitizeCsvCell).join(','),
+        ...rows.map((r: any[]) => r.map(sanitizeCsvCell).join(',')),
+      ].join('\n');
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = `ترازنامه_انرژی_سیمان_کیاسر_${timeHorizon}.csv`;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleExportJSON = () => {
     if (!flowData) return;
     const blob = new Blob([JSON.stringify(flowData, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.href = URL.createObjectURL(blob);
+    link.href = url;
     link.download = `energy-flow-kiasar-${timeHorizon}.json`;
+    document.body.appendChild(link);
     link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    const validation = validateUploadFile(file, {
+      maxBytes: MAX_JSON_IMPORT_BYTES,
+      allowedExtensions: ['.json'],
+      label: 'فایل JSON',
+    });
+    if (!validation.valid) {
+      alert(validation.error);
+      e.target.value = '';
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
-        const json = JSON.parse(event.target?.result as string);
-        if (onImportData) onImportData(json);
+        const json = safeJsonParse(String(event.target?.result || ''));
+        if (onImportData && json && typeof json === 'object') onImportData(json);
       } catch {
         alert('فرمت فایل نامعتبر است.');
       }
     };
     reader.readAsText(file);
+    e.target.value = '';
   };
 
   return (

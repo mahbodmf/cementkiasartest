@@ -18,6 +18,11 @@ import {
   RelevantVariableItem,
 } from '../../types';
 import { toPersianDigits, formatPersianNumber } from '../../utils/persianUtils';
+import {
+  safeJsonParse,
+  validateUploadFile,
+  MAX_JSON_IMPORT_BYTES,
+} from '../../utils/securityUtils';
 
 import { DepartmentsEquipmentView } from './subtabs/01-departments';
 import { ProductionManagementView } from '../02-5-operations/subtabs/01-production-management';
@@ -222,12 +227,23 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
     const file = e.target.files?.[0];
     if (!file) return;
 
+    const validation = validateUploadFile(file, {
+      maxBytes: MAX_JSON_IMPORT_BYTES,
+      allowedExtensions: ['.json'],
+      label: 'فایل JSON',
+    });
+    if (!validation.valid) {
+      alert(validation.error);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
     const reader = new FileReader();
     reader.onload = (evt) => {
       try {
-        const content = evt.target?.result as string;
-        const parsed = JSON.parse(content);
-        if (parsed && (parsed.keyPersonnel || parsed.energyBreakdown || parsed.relevantVariables)) {
+        const content = String(evt.target?.result || '');
+        const parsed = safeJsonParse<any>(content);
+        if (parsed && typeof parsed === 'object' && (parsed.keyPersonnel || parsed.energyBreakdown || parsed.relevantVariables)) {
           setData(parsed);
           if (parsed.relevantVariables && Array.isArray(parsed.relevantVariables)) {
             setRelevantVariables(parsed.relevantVariables);

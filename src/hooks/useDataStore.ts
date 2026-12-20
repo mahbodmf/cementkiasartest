@@ -1,4 +1,9 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
+import {
+  safeJsonParse,
+  validateUploadFile,
+  MAX_JSON_IMPORT_BYTES,
+} from '../utils/securityUtils';
 
 export interface UseDataStoreReturn<T> {
   data: T | null;
@@ -32,7 +37,7 @@ export function useDataStore<T>(
     try {
       const stored = localStorage.getItem(storageKey);
       if (stored) {
-        return JSON.parse(stored) as T;
+        return safeJsonParse<T>(stored);
       }
     } catch {
       // در صورت خطای تجزیه JSON، به مقدار پیش‌فرض مراجعه می‌شود
@@ -74,7 +79,7 @@ export function useDataStore<T>(
       const stored = localStorage.getItem(storageKey);
       if (stored) {
         try {
-          const parsed = JSON.parse(stored) as T;
+          const parsed = safeJsonParse<T>(stored);
           setData(parsed);
           setIsLoading(false);
           return;
@@ -208,12 +213,22 @@ export function useDataStore<T>(
   // بارگذاری و درون‌ریزی فایل JSON
   const importJson = useCallback(
     async (file: File): Promise<boolean> => {
+      const validation = validateUploadFile(file, {
+        maxBytes: MAX_JSON_IMPORT_BYTES,
+        allowedExtensions: ['.json'],
+        label: 'فایل JSON',
+      });
+      if (!validation.valid) {
+        setToast(validation.error || 'فایل انتخاب‌شده نامعتبر است.');
+        return false;
+      }
+
       return new Promise((resolve) => {
         const reader = new FileReader();
         reader.onload = (e) => {
           try {
-            const content = e.target?.result as string;
-            const parsed = JSON.parse(content) as T;
+            const content = String(e.target?.result || '');
+            const parsed = safeJsonParse<T>(content);
             setData(parsed);
             localStorage.setItem(storageKey, JSON.stringify(parsed, null, 2));
             setToast('فایل JSON با موفقیت بارگذاری و در حافظه محلی ذخیره گردید.');

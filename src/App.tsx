@@ -28,6 +28,11 @@ import { toPersianDigits, formatPersianNumber } from './utils/persianUtils';
 import { NAVIGATION_CONFIG } from './config/navigation';
 import { parseCementExcel, MonthDataBundle } from './utils/excelParser';
 import {
+  safeJsonParse,
+  validateUploadFile,
+  MAX_EXCEL_IMPORT_BYTES,
+} from './utils/securityUtils';
+import {
   ChevronRight,
   ChevronLeft,
   ChevronDown,
@@ -134,7 +139,8 @@ const AppInner: React.FC = () => {
     const savedKpis = localStorage.getItem('enms_header_kpis');
     if (savedKpis) {
       try {
-        setHeaderKpis(JSON.parse(savedKpis));
+        const parsed = safeJsonParse<HeaderKpiItem[]>(savedKpis);
+        if (Array.isArray(parsed)) setHeaderKpis(parsed);
       } catch (e) {
         console.error('Error parsing saved KPIs:', e);
       }
@@ -149,7 +155,7 @@ const AppInner: React.FC = () => {
       const saved = localStorage.getItem(storageKey);
       if (saved) {
         try {
-          setter(JSON.parse(saved));
+          setter(safeJsonParse(saved));
           return;
         } catch {
           /* fallback */
@@ -475,6 +481,17 @@ const AppInner: React.FC = () => {
   const handleExcelUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (!file) return;
+
+    const validation = validateUploadFile(file, {
+      maxBytes: MAX_EXCEL_IMPORT_BYTES,
+      allowedExtensions: ['.xlsx', '.xls'],
+      label: 'فایل اکسل',
+    });
+    if (!validation.valid) {
+      setUploadStatus(validation.error || 'فایل اکسل انتخاب‌شده مجاز نیست.');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
 
     setIsUploading(true);
     setUploadStatus('در حال خواندن و اعتبارسنجی داده‌های فایل اکسل...');

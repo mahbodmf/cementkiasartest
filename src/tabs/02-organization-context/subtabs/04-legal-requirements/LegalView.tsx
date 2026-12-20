@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { OrganizationLegalRequirement } from '../../../../types';
 import { toPersianDigits } from '../../../../utils/persianUtils';
+import { sanitizeSafeUrl } from '../../../../utils/securityUtils';
 
 interface LegalViewProps {
   requirements?: OrganizationLegalRequirement[];
@@ -358,17 +359,21 @@ export const LegalView: React.FC<LegalViewProps> = ({ requirements = [], onChang
                       ) : (
                         <div>
                           <span className="font-bold text-[var(--color-text-primary)] block leading-relaxed">{item.reference}</span>
-                          {item.sourceLink && (
-                            <a
-                              href={item.sourceLink}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-[11px] text-blue-500 hover:text-blue-600 flex items-center gap-1 mt-0.5 font-mono"
-                            >
-                              <span>مشاهده متن قانون</span>
-                              <ExternalLink className="w-3 h-3" />
-                            </a>
-                          )}
+                          {(() => {
+                            const safeHref = sanitizeSafeUrl(item.sourceLink);
+                            if (!safeHref) return null;
+                            return (
+                              <a
+                                href={safeHref}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-[11px] text-blue-500 hover:text-blue-600 flex items-center gap-1 mt-0.5 font-mono"
+                              >
+                                <span>مشاهده متن قانون</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            );
+                          })()}
                         </div>
                       )}
                     </td>

@@ -5,8 +5,14 @@ import {
   AITokenUsage,
 } from './types';
 import { AIRagContextEngine } from './ragContextEngine';
+import { safeJsonParse } from '../../utils/securityUtils';
 
 const STORAGE_KEY_CONFIG = 'enms_ai_provider_config_v1';
+const ALLOWED_PROVIDERS = new Set<AIProviderConfig['activeProvider']>([
+  'local-heuristic',
+  'gemini',
+  'openai',
+]);
 
 export class AIService {
   private static instance: AIService;
@@ -32,7 +38,34 @@ export class AIService {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_CONFIG);
       if (saved) {
-        this.config = { ...this.config, ...JSON.parse(saved) };
+        const parsed = safeJsonParse<Partial<AIProviderConfig>>(saved);
+        if (parsed && typeof parsed === 'object') {
+          this.config = {
+            ...this.config,
+            activeProvider:
+              parsed.activeProvider && ALLOWED_PROVIDERS.has(parsed.activeProvider)
+                ? parsed.activeProvider
+                : this.config.activeProvider,
+            modelName:
+              typeof parsed.modelName === 'string' && parsed.modelName.trim()
+                ? parsed.modelName.trim()
+                : this.config.modelName,
+            maxDailyTokens:
+              typeof parsed.maxDailyTokens === 'number' &&
+              Number.isFinite(parsed.maxDailyTokens) &&
+              parsed.maxDailyTokens > 0
+                ? parsed.maxDailyTokens
+                : this.config.maxDailyTokens,
+            tokensConsumedToday:
+              typeof parsed.tokensConsumedToday === 'number' &&
+              Number.isFinite(parsed.tokensConsumedToday) &&
+              parsed.tokensConsumedToday >= 0
+                ? parsed.tokensConsumedToday
+                : this.config.tokensConsumedToday,
+            // Never hydrate API keys from localStorage
+            apiKey: undefined,
+          };
+        }
       }
     } catch {
       // استفاده از مقادیر پیش‌فرض
@@ -41,7 +74,13 @@ export class AIService {
 
   public saveConfig(newConfig: Partial<AIProviderConfig>): void {
     this.config = { ...this.config, ...newConfig };
-    localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(this.config));
+    // Never persist API keys to localStorage to prevent secret exposure via XSS or device sharing
+    const { apiKey: _inMemoryOnlyApiKey, ...safeToPersist } = this.config;
+    try {
+      localStorage.setItem(STORAGE_KEY_CONFIG, JSON.stringify(safeToPersist));
+    } catch {
+      // ignore storage quota errors
+    }
   }
 
   public getConfig(): AIProviderConfig {

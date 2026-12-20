@@ -1,6 +1,14 @@
 import * as XLSX from 'xlsx';
 import { toPersianDigits } from './persianUtils';
 import { detectJalaliMonthFromFileName } from '../services/calendar/jalaliEngine';
+import {
+  isSafeObjectKey,
+  validateUploadFile,
+  MAX_EXCEL_IMPORT_BYTES,
+} from './securityUtils';
+
+const MAX_SHEET_ROWS = 50000;
+const MAX_WORKBOOK_SHEETS = 50;
 
 // =============================================================================
 // تایپ‌ها و اینترفیس‌های عمومی پارسر اکسل
@@ -206,6 +214,15 @@ export function parseExcelDate(val: any): string {
  * خواندن فایل اکسل ارسالی کاربر از طریق File یا Blob به ساختار WorkBook
  */
 export async function readWorkbookFromFile(file: File | Blob): Promise<XLSX.WorkBook> {
+  const validation = validateUploadFile(file, {
+    maxBytes: MAX_EXCEL_IMPORT_BYTES,
+    allowedExtensions: ['.xlsx', '.xls'],
+    label: 'فایل اکسل',
+  });
+  if (!validation.valid) {
+    throw new Error(validation.error || 'فایل اکسل نامعتبر است.');
+  }
+
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -216,7 +233,11 @@ export async function readWorkbookFromFile(file: File | Blob): Promise<XLSX.Work
           cellDates: true,
           cellNF: false,
           cellText: false,
+          sheetRows: MAX_SHEET_ROWS,
         });
+        if (workbook.SheetNames && workbook.SheetNames.length > MAX_WORKBOOK_SHEETS) {
+          throw new Error(`تعداد شیت‌های فایل اکسل بیش از حد مجاز (${MAX_WORKBOOK_SHEETS}) است.`);
+        }
         resolve(workbook);
       } catch (err) {
         reject(new Error(`خطا در رمزگشایی فایل اکسل: ${err instanceof Error ? err.message : String(err)}`));
@@ -292,14 +313,14 @@ export function parseSheetToJson<T = Record<string, any>>(
     const hasValues = row.some((cell) => cell !== null && cell !== undefined && cell !== '');
     if (!hasValues && options.skipBlankRows !== false) continue;
 
-    const rowObj: Record<string, any> = {};
+    const rowObj: Record<string, any> = Object.create(null);
     headers.forEach((header, colIdx) => {
-      if (header) {
+      if (isSafeObjectKey(header)) {
         rowObj[header] = row[colIdx] !== undefined ? row[colIdx] : options.defaultValue ?? null;
       }
     });
 
-    result.push(rowObj as T);
+    result.push({ ...rowObj } as T);
   }
 
   return result;

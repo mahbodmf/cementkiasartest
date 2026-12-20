@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
+import { safeJsonParse } from '../utils/securityUtils';
 
 export type ThemeMode = 'dark' | 'light' | 'high-contrast';
 export type AccentColor = 'emerald' | 'blue' | 'amber' | 'purple' | 'cyan';
@@ -43,12 +44,42 @@ interface AppSettingsContextType {
 
 const AppSettingsContext = createContext<AppSettingsContextType | undefined>(undefined);
 
+const ALLOWED_THEMES = new Set<ThemeMode>(['dark', 'light', 'high-contrast']);
+const ALLOWED_ACCENTS = new Set<AccentColor>(['emerald', 'blue', 'amber', 'purple', 'cyan']);
+const ALLOWED_FONT_SIZES = new Set<FontSize>(['compact', 'normal', 'large']);
+const ALLOWED_RADII = new Set<CornerRadius>(['sharp', 'balanced', 'rounded']);
+const ALLOWED_ROLES = new Set<UserRole>(['manager', 'operator', 'auditor']);
+
 export const AppSettingsProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [settings, setSettings] = useState<AppSettings>(() => {
     const saved = localStorage.getItem(STORAGE_KEY);
     if (saved) {
       try {
-        return { ...defaultSettings, ...JSON.parse(saved) };
+        const parsed = safeJsonParse<Partial<AppSettings>>(saved);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...defaultSettings,
+            ...parsed,
+            theme: parsed.theme && ALLOWED_THEMES.has(parsed.theme) ? parsed.theme : defaultSettings.theme,
+            accent: parsed.accent && ALLOWED_ACCENTS.has(parsed.accent) ? parsed.accent : defaultSettings.accent,
+            fontSize: parsed.fontSize && ALLOWED_FONT_SIZES.has(parsed.fontSize) ? parsed.fontSize : defaultSettings.fontSize,
+            cornerRadius:
+              parsed.cornerRadius && ALLOWED_RADII.has(parsed.cornerRadius)
+                ? parsed.cornerRadius
+                : defaultSettings.cornerRadius,
+            userRole:
+              parsed.userRole && ALLOWED_ROLES.has(parsed.userRole)
+                ? parsed.userRole
+                : defaultSettings.userRole,
+            deviationThreshold:
+              typeof parsed.deviationThreshold === 'number' &&
+              Number.isFinite(parsed.deviationThreshold) &&
+              parsed.deviationThreshold >= 0 &&
+              parsed.deviationThreshold <= 100
+                ? parsed.deviationThreshold
+                : defaultSettings.deviationThreshold,
+          };
+        }
       } catch {
         return defaultSettings;
       }

@@ -1,7 +1,9 @@
 import { clearCachedAccessToken } from './googleAuthService';
+import { safeJsonParse, sanitizeFileName } from '../utils/securityUtils';
 
 const DRIVE_API_BASE = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_BASE = 'https://www.googleapis.com/upload/drive/v3';
+const MAX_PREVIEW_BYTES = 2 * 1024 * 1024; // 2 MB preview limit
 
 export class DriveAuthError extends Error {
   constructor(message = 'نشست دسترسی به Google Drive منقضی شده است. لطفاً مجدداً وارد شوید.') {
@@ -317,16 +319,24 @@ export async function downloadDriveFile(
 
   const res = await driveFetch(url, accessToken);
   const blob = await res.blob();
-  return { blob, downloadName };
+  return { blob, downloadName: sanitizeFileName(downloadName, 'drive-file') };
 }
 
 /**
  * Fetch a text preview for JSON, CSV, plain text, or Google Docs/Sheets files.
+ * Enforces a size limit to prevent unbounded memory consumption in the browser.
  */
 export async function fetchDriveFileTextPreview(
   accessToken: string,
   file: DriveFile
 ): Promise<string> {
+  if (file.size) {
+    const declaredBytes = Number(file.size);
+    if (Number.isFinite(declaredBytes) && declaredBytes > MAX_PREVIEW_BYTES) {
+      throw new Error('حجم این فایل برای پیش‌نمایش درون‌برنامه‌ای بیش از حد مجاز (۲ مگابایت) است. لطفاً فایل را دانلود کنید.');
+    }
+  }
+
   let url: string;
 
   if (file.mimeType === 'application/vnd.google-apps.document') {
@@ -338,15 +348,28 @@ export async function fetchDriveFileTextPreview(
   }
 
   const res = await driveFetch(url, accessToken);
-  const text = await res.text();
-  if (file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
+  const contentLengthHeader = res.headers.get('content-length');
+  if (contentLengthHeader) {
+    const lengthBytes = Number(contentLengthHeader);
+    if (Number.isFinite(lengthBytes) && lengthBytes > MAX_PREVIEW_BYTES) {
+      throw new Error('حجم پاسخ فایل برای پیش‌نمایش درون‌برنامه‌ای بیش از حد مجاز (۲ مگابایت) است. لطفاً فایل را دانلود کنید.');
+    }
+  }
+
+  const rawText = await res.text();
+  const isTruncated = rawText.length > MAX_PREVIEW_BYTES;
+  const text = isTruncated ? rawText.slice(0, MAX_PREVIEW_BYTES) : rawText;
+
+  if (!isTruncated && (file.mimeType === 'application/json' || file.name.toLowerCase().endsWith('.json'))) {
     try {
-      return JSON.stringify(JSON.parse(text), null, 2);
+      return JSON.stringify(safeJsonParse(text), null, 2);
     } catch {
       return text;
     }
   }
-  return text;
+  return isTruncated
+    ? `${text}\n\n[... بخش باقی‌مانده فایل به دلیل حجم بالا نمایش داده نشد. برای مشاهده کامل، فایل را دانلود کنید.]`
+    : text;
 }
 
 export function isPreviewableDriveFile(file: DriveFile): boolean {
