@@ -48,6 +48,7 @@ export interface DepartmentalTargetKpi {
   unit: string;
   actualValue: number;
   targetValue: number;
+  varianceValue: number;
   variancePct: number;
   isCompliant: boolean;
   totalProductionTon: number;
@@ -55,6 +56,8 @@ export interface DepartmentalTargetKpi {
 }
 
 export interface ProductionSummary {
+  hasData: boolean;
+  recordedDaysCount: number;
   totalClinkerTon: number;
   totalCementTon: number;
   totalKilnFeedTon: number;
@@ -83,3 +86,5 @@ export interface PeriodProductionData {
 }
 
 export type TimeFilterMode = 'monthly' | 'seasonal' | 'yearly';
+
+export type { ProductionTargets } from '../../../../services/enpiConfigService';

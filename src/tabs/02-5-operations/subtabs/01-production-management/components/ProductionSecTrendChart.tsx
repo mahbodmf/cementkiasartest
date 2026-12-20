@@ -1,11 +1,13 @@
 import React, { useState, useMemo } from 'react';
-import { DailyProductionRecord, DepartmentFilterMode } from '../types';
+import { DailyProductionRecord, DepartmentFilterMode, ProductionTargets } from '../types';
 import { toPersianDigits } from '../../../../../utils/persianUtils';
-import { TrendingUp, Target, Flame, Zap, Hammer, Factory } from 'lucide-react';
+import { TrendingUp, Flame, Zap, Hammer, Factory } from 'lucide-react';
 
 interface ProductionSecTrendChartProps {
   records: DailyProductionRecord[];
   periodTitle: string;
+  targets: ProductionTargets;
+  revisionCode?: string;
   activeDept: DepartmentFilterMode;
   onDeptChange: (dept: DepartmentFilterMode) => void;
 }
@@ -22,62 +24,67 @@ interface MetricConfig {
   extractValue: (r: DailyProductionRecord) => number;
 }
 
-const METRICS_CONFIG: Record<ChartMetricKey, MetricConfig> = {
-  kilnThermal: {
-    key: 'kilnThermal',
-    dept: 'kiln',
-    label: 'واحد پخت - مصرف ویژه انرژی حرارتی',
-    unit: 'kcal/kg',
-    target: 900.0,
-    color: '#f43f5e', // Rose
-    extractValue: (r) => r.secThermalKcalKg,
-  },
-  kilnElec: {
-    key: 'kilnElec',
-    dept: 'kiln',
-    label: 'واحد پخت - مصرف ویژه برق کل',
-    unit: 'kWh/t',
-    target: 34.0,
-    color: '#a855f7', // Purple
-    extractValue: (r) => r.kilnElecSecKwhTon,
-  },
-  rawMill: {
-    key: 'rawMill',
-    dept: 'rawMill',
-    label: 'آسیاب مواد خام - مصرف ویژه برق',
-    unit: 'kWh/t',
-    target: 24.0,
-    color: '#06b6d4', // Cyan
-    extractValue: (r) => r.rawMillSecKwhTon,
-  },
-  cementMill: {
-    key: 'cementMill',
-    dept: 'cementMill',
-    label: 'آسیاب سیمان - مصرف ویژه برق',
-    unit: 'kWh/t',
-    target: 38.0,
-    color: '#f59e0b', // Amber
-    extractValue: (r) => r.cementMillSecKwhTon,
-  },
-  crusher: {
-    key: 'crusher',
-    dept: 'crusher',
-    label: 'واحد سنگ‌شکن - مصرف ویژه برق',
-    unit: 'kWh/t',
-    target: 1.14,
-    color: '#10b981', // Emerald
-    extractValue: (r) => r.crusherSecKwhTon,
-  },
-};
-
 export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = ({
   records,
   periodTitle,
+  targets,
+  revisionCode,
   activeDept,
   onDeptChange,
 }) => {
   const [selectedMetric, setSelectedMetric] = useState<ChartMetricKey>('kilnThermal');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+
+  const metricsConfig = useMemo<Record<ChartMetricKey, MetricConfig>>(
+    () => ({
+      kilnThermal: {
+        key: 'kilnThermal',
+        dept: 'kiln',
+        label: 'واحد پخت - مصرف ویژه انرژی حرارتی',
+        unit: 'kcal/kg',
+        target: targets.kilnThermal,
+        color: '#f43f5e',
+        extractValue: (r) => r.secThermalKcalKg,
+      },
+      kilnElec: {
+        key: 'kilnElec',
+        dept: 'kiln',
+        label: 'واحد پخت - مصرف ویژه برق کل',
+        unit: 'kWh/t',
+        target: targets.kilnElec,
+        color: '#a855f7',
+        extractValue: (r) => r.kilnElecSecKwhTon,
+      },
+      rawMill: {
+        key: 'rawMill',
+        dept: 'rawMill',
+        label: 'آسیاب مواد خام - مصرف ویژه برق',
+        unit: 'kWh/t',
+        target: targets.rawMill,
+        color: '#06b6d4',
+        extractValue: (r) => r.rawMillSecKwhTon,
+      },
+      cementMill: {
+        key: 'cementMill',
+        dept: 'cementMill',
+        label: 'آسیاب سیمان - مصرف ویژه برق',
+        unit: 'kWh/t',
+        target: targets.cementMill,
+        color: '#f59e0b',
+        extractValue: (r) => r.cementMillSecKwhTon,
+      },
+      crusher: {
+        key: 'crusher',
+        dept: 'crusher',
+        label: 'واحد سنگ‌شکن - مصرف ویژه برق',
+        unit: 'kWh/t',
+        target: targets.crusher,
+        color: '#10b981',
+        extractValue: (r) => r.crusherSecKwhTon,
+      },
+    }),
+    [targets]
+  );
 
   // همگام‌سازی خودکار متریک نمودار با تب دپارتمان انتخابی کاربر
   React.useEffect(() => {
@@ -87,7 +94,7 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
     else if (activeDept === 'kiln' && selectedMetric !== 'kilnElec') setSelectedMetric('kilnThermal');
   }, [activeDept]);
 
-  const currentMetric = METRICS_CONFIG[selectedMetric];
+  const currentMetric = metricsConfig[selectedMetric];
 
   const chartPoints = useMemo(() => {
     return records
@@ -145,17 +152,19 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
           <TrendingUp className="w-4 h-4 text-[var(--color-primary)]" />
           <div>
             <h3 className="font-bold text-sm text-[var(--color-text-primary)]">
-              نمودار روند شاخص عملکرد انرژی (SEC Trend vs. Stage 1 Target) - {periodTitle}
+              نمودار روند شاخص عملکرد انرژی (SEC Trend vs. Target) - {periodTitle}
             </h3>
             <p className="text-[11px] text-[var(--color-text-muted)]">
-              پایش انحراف روزانه مصرف ویژه انرژی در برابر خط هدف مصوب مرحله اول ({toPersianDigits(currentMetric.target)} {currentMetric.unit})
+              پایش انحراف روزانه مصرف ویژه انرژی در برابر خط هدف مصوب{' '}
+              {revisionCode ? `(${revisionCode}: ` : '('}
+              {toPersianDigits(currentMetric.target)} {currentMetric.unit})
             </p>
           </div>
         </div>
 
         {/* دکمه‌های انتخاب شاخص‌های ۵گانه */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          {(Object.values(METRICS_CONFIG) as MetricConfig[]).map((m) => {
+          {(Object.values(metricsConfig) as MetricConfig[]).map((m) => {
             const isActive = selectedMetric === m.key;
             return (
               <button
@@ -185,37 +194,53 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
       {/* نوار خلاصه وضعیت انطباق در دوره */}
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
         <div className="p-2.5 rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] flex items-center justify-between">
-          <span className="text-[var(--color-text-muted)]">هدف مرحله اول:</span>
-          <strong className="font-mono text-emerald-500">
+          <span className="text-[var(--color-text-muted)]">
+            هدف معتبر {revisionCode ? `(${revisionCode})` : 'دوره'}:
+          </span>
+          <strong className="font-mono tabular-nums text-emerald-500">
             {toPersianDigits(currentMetric.target.toFixed(2))} {currentMetric.unit}
           </strong>
         </div>
         <div className="p-2.5 rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] flex items-center justify-between">
           <span className="text-[var(--color-text-muted)]">میانگین محقق‌شده:</span>
-          <strong className={`font-mono ${stats.avg <= currentMetric.target ? 'text-emerald-500' : 'text-rose-500'}`}>
-            {chartPoints.length > 0 ? `${toPersianDigits(stats.avg.toFixed(2))} ${currentMetric.unit}` : '---'}
+          <strong
+            className={`font-mono tabular-nums ${
+              chartPoints.length === 0
+                ? 'text-[var(--color-text-muted)]'
+                : stats.avg <= currentMetric.target
+                ? 'text-emerald-500'
+                : 'text-rose-500'
+            }`}
+          >
+            {chartPoints.length > 0 ? `${toPersianDigits(stats.avg.toFixed(2))} ${currentMetric.unit}` : '—'}
           </strong>
         </div>
         <div className="p-2.5 rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] flex items-center justify-between">
           <span className="text-[var(--color-text-muted)]">روزهای منطبق با هدف:</span>
-          <strong className="font-mono text-[var(--color-primary)]">
-            {toPersianDigits(stats.compliantCount)} از {toPersianDigits(chartPoints.length)} روز
+          <strong className="font-mono tabular-nums text-[var(--color-primary)]">
+            {chartPoints.length > 0
+              ? `${toPersianDigits(stats.compliantCount)} از ${toPersianDigits(chartPoints.length)} روز`
+              : 'بدون داده'}
           </strong>
         </div>
         <div className="p-2.5 rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] flex items-center justify-between">
           <span className="text-[var(--color-text-muted)]">نقطه بازرسی فعال:</span>
-          <strong className="font-mono text-[var(--color-text-primary)]">
+          <strong className="font-mono tabular-nums text-[var(--color-text-primary)]">
             {hoveredIdx !== null && chartPoints[hoveredIdx]
               ? `روز ${toPersianDigits(chartPoints[hoveredIdx].dayNumber)}: ${toPersianDigits(chartPoints[hoveredIdx].value.toFixed(2))}`
-              : 'نشانگر را روی نقاط ببرید'}
+              : chartPoints.length > 0
+              ? 'نشانگر را روی نقاط ببرید'
+              : '—'}
           </strong>
         </div>
       </div>
 
       {/* بوم ترسیم نمودار برداری SVG */}
       {chartPoints.length === 0 ? (
-        <div className="p-10 rounded-xl bg-[var(--color-bg-card-subtle)] border border-dashed border-[var(--color-border)] text-center text-xs text-[var(--color-text-muted)]">
-          برای این دپارتمان در دوره انتخابی ({periodTitle})، قرائت کنتور تفکیکی ثبت نشده است. لطفاً دوره دیگری (مانند فروردین ۱۴۰۵ یا بهمن/اسفند ۱۴۰۴) را انتخاب کنید.
+        <div className="p-8 rounded-xl bg-[var(--color-bg-card-subtle)] border border-dashed border-[var(--color-border)] text-center text-xs text-[var(--color-text-muted)]">
+          {records.length === 0
+            ? `برای بازه انتخابی (${periodTitle}) هنوز هیچ رکورد تولید و مصرف انرژی ثبت نشده است.`
+            : `برای این دپارتمان در دوره انتخابی (${periodTitle})، قرائت کنتور تفکیکی ثبت نشده است.`}
         </div>
       ) : (
         <div className="w-full overflow-x-auto rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] p-3">
@@ -286,7 +311,7 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
               fontWeight="bold"
               fontFamily="sans-serif"
             >
-              هدف مرحله ۱: {toPersianDigits(currentMetric.target)}
+              هدف {revisionCode || 'مرجع'}: {toPersianDigits(currentMetric.target)}
             </text>
 
             {/* خط روند مقادیر واقعی */}

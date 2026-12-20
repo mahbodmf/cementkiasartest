@@ -25,15 +25,22 @@ import {
   Calculator,
   TrendingDown,
   TrendingUp,
+  Target,
+  History,
 } from 'lucide-react';
 import { useTheme } from '../../../../context/ThemeContext';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import { safeFetchPublicJson } from '../../../../services/configService';
 import {
-  DEFAULT_ENPI_CONFIG,
-  EnpiConfig,
+  useEnpiConfig,
+  applyRevisionToEnpiConfig,
+  resolveRevisionForPeriodKeys,
+} from '../../../../services/enpiConfigService';
+import { ProductionTargetsModal } from '../../../02-5-operations/subtabs/01-production-management/components/ProductionTargetsModal';
+import {
   EnpiComplianceStatus,
   EnpiFilterMode,
+  TargetEvaluationMode,
   SEASONS_MAP,
   aggregatePeriodsEnpi,
   computeRegressionForInputs,
@@ -91,8 +98,18 @@ function formatSignedInt(val: number | null): string {
 
 export const EnpiDashboardView: React.FC = () => {
   const { isDark } = useTheme();
+  const {
+    config,
+    activeRevision,
+    revisions,
+    isCustomized: isTargetsCustomized,
+    createRevision,
+    importArchiveJson,
+    resetToDefaultFile,
+  } = useEnpiConfig();
 
-  const [config, setConfig] = useState<EnpiConfig>(DEFAULT_ENPI_CONFIG);
+  const [targetEvalMode, setTargetEvalMode] = useState<TargetEvaluationMode>('historical');
+  const [isTargetsModalOpen, setIsTargetsModalOpen] = useState<boolean>(false);
   const [prodLogs, setProdLogs] = useState<Record<string, any>>({});
   const [energyLogs, setEnergyLogs] = useState<Record<string, any>>({});
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -115,7 +132,7 @@ export const EnpiDashboardView: React.FC = () => {
   const [simActualThermal, setSimActualThermal] = useState<number>(4100000);
   const [simInitialized, setSimInitialized] = useState<boolean>(false);
 
-  // بارگذاری پیکربندی EnPI و لاگ‌های استاندارد تولید و انرژی
+  // بارگذاری لاگ‌های استاندارد تولید و انرژی بر اساس مسیرهای پیکربندی مرکزی
   useEffect(() => {
     let mounted = true;
 
@@ -123,13 +140,7 @@ export const EnpiDashboardView: React.FC = () => {
       setIsLoading(true);
       setLoadError(null);
       try {
-        const cfg = await safeFetchPublicJson<EnpiConfig>(
-          '/data/04-energy-performance/enpi-config.json',
-          DEFAULT_ENPI_CONFIG,
-          { storageKey: 'enms_enpi_config_v1' }
-        );
-        if (!mounted) return;
-        setConfig(cfg);
+        const cfg = config;
 
         // بررسی حافظه کش محلی و سپس واکشی از مسیر استاندارد
         let loadedProd: Record<string, any> = {};
@@ -206,10 +217,11 @@ export const EnpiDashboardView: React.FC = () => {
     };
 
     loadAll();
+
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [config.dataSources.productionReportPath, config.dataSources.energyConsumptionPath]);
 
   // کلیدهای ماهانه مشترک مرتب‌شده
   const availableMonths = useMemo(() => {
@@ -273,6 +285,17 @@ export const EnpiDashboardView: React.FC = () => {
     energyLogs,
   ]);
 
+  // تعیین نسخه هدف مرجع برای دوره انتخابی (هدف معتبر تاریخی یا هدف فعال فعلی)
+  const evaluatedRevision = useMemo(
+    () => resolveRevisionForPeriodKeys(config, activePeriodInfo.keys, targetEvalMode),
+    [config, activePeriodInfo.keys, targetEvalMode]
+  );
+
+  const evaluatedConfig = useMemo(
+    () => applyRevisionToEnpiConfig(config, evaluatedRevision),
+    [config, evaluatedRevision]
+  );
+
   // محاسبه EnPIهای دوره انتخابی
   const activeSummary = useMemo(() => {
     if (activePeriodInfo.keys.length === 0) return null;
@@ -280,10 +303,10 @@ export const EnpiDashboardView: React.FC = () => {
       activePeriodInfo.keys,
       prodLogs,
       energyLogs,
-      config,
+      evaluatedConfig,
       activePeriodInfo.label
     );
-  }, [activePeriodInfo, prodLogs, energyLogs, config]);
+  }, [activePeriodInfo, prodLogs, energyLogs, evaluatedConfig]);
 
   // همگام‌سازی اولیه شبیه‌ساز با مقادیر واقعی دوره انتخابی
   useEffect(() => {
@@ -304,12 +327,14 @@ export const EnpiDashboardView: React.FC = () => {
     setSimActualThermal(Math.round(activeSummary.thermalRegression.actualTotal));
   };
 
-  // سری زمانی ماهانه جهت نمودار روند و جدول مقایسه‌ای
+  // سری زمانی ماهانه جهت نمودار روند و جدول مقایسه‌ای (هر ماه با نسخه هدف منطبق با همان ماه در حالت Historical)
   const monthlySeries = useMemo(() => {
-    return availableMonths.map((key) =>
-      aggregatePeriodsEnpi([key], prodLogs, energyLogs, config)
-    );
-  }, [availableMonths, prodLogs, energyLogs, config]);
+    return availableMonths.map((key) => {
+      const monthRev = resolveRevisionForPeriodKeys(config, [key], targetEvalMode);
+      const monthCfg = applyRevisionToEnpiConfig(config, monthRev);
+      return aggregatePeriodsEnpi([key], prodLogs, energyLogs, monthCfg);
+    });
+  }, [availableMonths, prodLogs, energyLogs, config, targetEvalMode]);
 
   // داده‌های نمودار مقایسه SEC دپارتمان‌های برقی با هدف مرحله اول
   const electricDeptChartData = useMemo(() => {
@@ -503,7 +528,67 @@ export const EnpiDashboardView: React.FC = () => {
                 ))}
               </select>
             )}
+
+            {/* انتخابگر مبنای هدف: تاریخی همان دوره یا نسخه فعال فعلی */}
+            <div
+              className="inline-flex items-center p-1 rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)]"
+              title="انتخاب مبنای ارزیابی اهداف SEC برای داده‌های تاریخی"
+            >
+              <History className="w-3.5 h-3.5 text-[var(--color-primary)] mx-1.5 shrink-0" />
+              <button
+                type="button"
+                onClick={() => setTargetEvalMode('historical')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition whitespace-nowrap cursor-pointer ${
+                  targetEvalMode === 'historical'
+                    ? 'bg-[var(--color-primary)] text-white shadow-sm'
+                    : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                هدف معتبر دوره
+              </button>
+              <button
+                type="button"
+                onClick={() => setTargetEvalMode('active')}
+                className={`px-2.5 py-1 text-[11px] font-semibold rounded-md transition whitespace-nowrap cursor-pointer ${
+                  targetEvalMode === 'active'
+                    ? 'bg-[var(--color-primary)] text-white shadow-sm'
+                    : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
+                }`}
+              >
+                هدف فعال فعلی
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setIsTargetsModalOpen(true)}
+              className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] hover:border-[var(--color-primary-border)] text-[var(--color-text-primary)] inline-flex items-center gap-1.5 transition cursor-pointer"
+              title="ثبت بازنگری جدید و مشاهده آرشیو تغییرناپذیر اهداف SEC"
+            >
+              <Target className="w-3.5 h-3.5 text-amber-500" />
+              <span>نسخه هدف: {evaluatedRevision.revisionCode}</span>
+              {isTargetsCustomized && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />}
+            </button>
           </div>
+        </div>
+
+        {/* نوار وضعیت نسخه هدف اعمال‌شده */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] text-[11px]">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-mono font-bold px-2 py-0.5 rounded bg-[var(--color-primary-bg)] text-[var(--color-primary)] border border-[var(--color-primary-border)]">
+              {evaluatedRevision.revisionCode}
+            </span>
+            <span className="font-semibold text-[var(--color-text-primary)]">
+              {evaluatedRevision.title}
+            </span>
+            <span className="text-[var(--color-text-muted)]">
+              ({targetEvalMode === 'historical' ? 'سنجش بر مبنای هدف معتبر دوره انتخابی' : 'سنجش بر مبنای آخرین هدف فعال فعلی'})
+            </span>
+          </div>
+          <span className="text-[var(--color-text-muted)] font-mono">
+            اعتبار: {toPersianDigits(evaluatedRevision.effectiveFrom)} ←{' '}
+            {evaluatedRevision.effectiveTo ? toPersianDigits(evaluatedRevision.effectiveTo) : 'ادامه دارد'}
+          </span>
         </div>
 
         {/* نوار متغیرهای کلیدی دوره انتخابی */}
@@ -1399,6 +1484,19 @@ export const EnpiDashboardView: React.FC = () => {
           </div>
         </div>
       </section>
+
+      {/* مودال جامع ثبت بازنگری اهداف و آرشیو تاریخچه ISO 50001 */}
+      <ProductionTargetsModal
+        isOpen={isTargetsModalOpen}
+        config={config}
+        activeRevision={activeRevision}
+        revisions={revisions}
+        isCustomized={isTargetsCustomized}
+        onClose={() => setIsTargetsModalOpen(false)}
+        onCreateRevision={createRevision}
+        onImportArchiveJson={importArchiveJson}
+        onResetToFile={resetToDefaultFile}
+      />
     </div>
   );
 };

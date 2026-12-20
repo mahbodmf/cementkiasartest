@@ -25,10 +25,46 @@ export interface RegressionModelSpec {
   specificUnit: string;
 }
 
+export type TargetRevisionStatus = 'ACTIVE' | 'ARCHIVED';
+export type TargetEvaluationMode = 'active' | 'historical';
+
+export interface RevisionTargetValues {
+  crusher: number;
+  rawMill: number;
+  kilnElec: number;
+  cementMill: number;
+  kilnThermal: number;
+  totalElec: number;
+  kilnEfficiency: number;
+  millEfficiency: number;
+}
+
+export interface TargetRevision {
+  revisionId: string;
+  revisionCode: string;
+  title: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  approvedBy: string;
+  changeReason: string;
+  createdAt: string;
+  status: TargetRevisionStatus;
+  targets: RevisionTargetValues;
+}
+
+export interface PlantMacroTargets {
+  totalElectricSecKwhTon: number;
+  totalThermalSecKcalKg: number;
+  kilnEfficiencyPct: number;
+  cementMillEfficiencyPct: number;
+}
+
 export interface EnpiConfig {
   version: string;
   standardReference: string;
   plantName: string;
+  activeRevisionId?: string;
+  targetRevisions?: TargetRevision[];
   dataSources: {
     productionReportPath: string;
     energyConsumptionPath: string;
@@ -38,6 +74,7 @@ export interface EnpiConfig {
     fuelOilKcalPerLiter: number;
   };
   toleranceWarningPct: number;
+  plantTargets?: PlantMacroTargets;
   stage1DepartmentTargets: DepartmentTargetConfig[];
   regressionModels: {
     variables: {
@@ -96,9 +133,11 @@ export interface PeriodEnpiSummary {
 }
 
 export const DEFAULT_ENPI_CONFIG: EnpiConfig = {
-  version: '1.0.0',
-  standardReference: 'ISO 50001:2018 - Clause 6.4 (EnPIs) & Clause 6.5 (EnB)',
+  version: '2.0.0',
+  standardReference:
+    'ISO 50001:2018 - Clause 6.2 (Objectives & Targets), Clause 6.4 (EnPIs), Clause 6.5 (EnB) & Clause 7.5 (Documented Information)',
   plantName: 'شرکت صنایع سیمان کیاسر (مانیستان)',
+  activeRevisionId: 'rev-01',
   dataSources: {
     productionReportPath: '/data/02-5-operations/daily-production-report.json',
     energyConsumptionPath: '/data/03-energy-review/energy-consumption-log.json',
@@ -108,6 +147,36 @@ export const DEFAULT_ENPI_CONFIG: EnpiConfig = {
     fuelOilKcalPerLiter: 8600.0,
   },
   toleranceWarningPct: 5.0,
+  plantTargets: {
+    totalElectricSecKwhTon: 105.0,
+    totalThermalSecKcalKg: 900.0,
+    kilnEfficiencyPct: 90.0,
+    cementMillEfficiencyPct: 85.0,
+  },
+  targetRevisions: [
+    {
+      revisionId: 'rev-01',
+      revisionCode: 'REV-01',
+      title: 'اهداف مرحله اول - خط مبنای ۱۴۰۳ و ۱۴۰۴',
+      effectiveFrom: '1403/05/01',
+      effectiveTo: null,
+      approvedBy: 'کمیته عالی انرژی کارخانه سیمان کیاسر',
+      changeReason:
+        'تصویب اولیه اهداف مصرف ویژه انرژی (SEC) و شاخص‌های کلان بهره‌برداری مطابق خط مبنای انرژی بند ۶.۲ و ۶.۵ استاندارد ISO 50001:2018',
+      createdAt: '2024-07-22T08:00:00.000Z',
+      status: 'ACTIVE',
+      targets: {
+        crusher: 1.14,
+        rawMill: 24.0,
+        kilnElec: 34.0,
+        cementMill: 38.0,
+        kilnThermal: 900.0,
+        totalElec: 105.0,
+        kilnEfficiency: 90.0,
+        millEfficiency: 85.0,
+      },
+    },
+  ],
   stage1DepartmentTargets: [
     {
       id: 'crusher',

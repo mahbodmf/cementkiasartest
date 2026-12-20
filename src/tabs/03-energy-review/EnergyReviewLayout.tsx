@@ -20,7 +20,7 @@ import {
 import { toPersianDigits, formatPersianNumber } from '../../utils/persianUtils';
 
 import { DepartmentsEquipmentView } from './subtabs/01-departments';
-import { ProductionManagementView } from './subtabs/02-production-management';
+import { ProductionManagementView } from '../02-5-operations/subtabs/01-production-management';
 import { EnergyIngestionView } from './subtabs/03-energy-ingestion';
 import { StoppagesAnalysisView } from './subtabs/04-stoppages-analysis';
 import { DispatchInventoryView } from './subtabs/05-dispatch-inventory';
