@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import {
   MultiMonthDailyRecord,
@@ -6,6 +6,17 @@ import {
   QuickFilterType,
   OperationsTargets,
 } from '../types';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../../../../../../services/dataManifest';
+import {
+  sortPeriodKeys,
+  formatPeriodKeyLabel,
+} from '../../../../../../../services/calendar/periodUtils';
+
+export type MonthSelectionMode = 'range' | 'custom';
 
 export interface UseMultiMonthDataParams {
   externalPeriodKey?: string;
@@ -14,6 +25,7 @@ export interface UseMultiMonthDataParams {
   propSummary?: any;
   providedSummary?: any;
   targets?: OperationsTargets;
+  forceRefresh?: boolean;
 }
 
 export const useMultiMonthData = (
@@ -31,6 +43,10 @@ export const useMultiMonthData = (
     ? (param1.providedSummary || param1.propSummary)
     : providedSummary;
   const effectiveTargets = isObjectCall ? param1.targets : targets;
+  const forceRefresh = isObjectCall ? Boolean(param1.forceRefresh) : false;
+
+  void effectiveTargets;
+
   const [allMonthsData, setAllMonthsData] = useState<{
     prod: Record<string, any>;
     stops: Record<string, any>;
@@ -38,108 +54,219 @@ export const useMultiMonthData = (
   }>({ prod: {}, stops: {}, disp: {} });
 
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadErrors, setLoadErrors] = useState<string[]>([]);
 
-  // ۱. بارگذاری همزمان کل تاریخچه ۲۵ ماهه
+  // ۱. بارگذاری همزمان کل تاریخچه از مانیفست
   useEffect(() => {
+    let isMounted = true;
+
     const loadAllHistory = async () => {
-      setIsLoading(true);
+      if (isMounted) setIsLoading(true);
+      const nextErrors: string[] = [];
+
       try {
         const fetchOrCache = async (key: string, path: string) => {
-          const cached = localStorage.getItem(key);
-          if (cached) {
-            try {
-              return JSON.parse(cached);
-            } catch {
-              // fallback to fetch
+          if (!forceRefresh) {
+            const cached = localStorage.getItem(key);
+            if (cached) {
+              try {
+                return JSON.parse(cached);
+              } catch {
+                localStorage.removeItem(key);
+              }
             }
           }
-          const res = await fetch(path).catch(() => null);
-          if (res && res.ok) {
-            const data = await res.json();
-            localStorage.setItem(key, JSON.stringify(data));
+
+          try {
+            const data = await fetchPublicJson<Record<string, any>>(path, {
+              forceRefresh,
+            });
+            try {
+              localStorage.setItem(key, JSON.stringify(data));
+            } catch {
+              // ignore quota errors
+            }
             return data;
+          } catch (err) {
+            nextErrors.push(formatDataLoadError(path, err));
+            return {};
           }
-          return {};
         };
 
         const [prod, stops, disp] = await Promise.all([
-          fetchOrCache('cement_production_logs', '/data/02-5-operations/daily-production-report.json'),
-          fetchOrCache('cement_stops_logs', '/data/02-5-operations/department-stops-log.json'),
-          fetchOrCache('cement_dispatch_logs', '/data/02-5-operations/cement-dispatch-log.json'),
+          fetchOrCache('cement_production_logs', DATA_MANIFEST.operationsLogs.productionReport),
+          fetchOrCache('cement_stops_logs', DATA_MANIFEST.operationsLogs.departmentStops),
+          fetchOrCache('cement_dispatch_logs', DATA_MANIFEST.operationsLogs.cementDispatch),
         ]);
 
+        if (!isMounted) return;
+        setLoadErrors(nextErrors);
         setAllMonthsData({ prod, stops, disp });
       } catch (err) {
         console.error('Error loading multi-month operational data:', err);
       } finally {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }
     };
 
     loadAllHistory();
-  }, []);
 
-  // ۲. استخراج تمامی ماه‌های معتبر
+    return () => {
+      isMounted = false;
+    };
+  }, [forceRefresh]);
+
+  // ۲. استخراج و مرتب‌سازی تقویمی تمامی ماه‌های معتبر
   const availableMonthKeys = useMemo(() => {
-    return Array.from(
+    const rawKeys = Array.from(
       new Set([
         ...Object.keys(allMonthsData.prod || {}),
         ...Object.keys(allMonthsData.stops || {}),
         ...Object.keys(allMonthsData.disp || {}),
       ])
-    ).sort();
+    );
+    return sortPeriodKeys(rawKeys);
   }, [allMonthsData]);
 
-  // ۳. مدیریت انتخابگر بازه زمانی
+  // ۳. مدیریت انتخابگر بازه زمانی (پیوسته یا چندماهه‌ی دلخواه)
   const [startPeriod, setStartPeriod] = useState<string>('');
   const [endPeriod, setEndPeriod] = useState<string>('');
   const [quickFilter, setQuickFilter] = useState<QuickFilterType>('current');
+  const [selectionMode, setSelectionMode] = useState<MonthSelectionMode>('range');
+  const [selectedMonths, setSelectedMonths] = useState<string[]>([]);
 
   useEffect(() => {
-    if (availableMonthKeys.length > 0) {
-      const activeMonth =
-        externalPeriodKey && availableMonthKeys.includes(externalPeriodKey)
-          ? externalPeriodKey
-          : availableMonthKeys[availableMonthKeys.length - 1];
+    if (availableMonthKeys.length === 0) return;
 
-      setStartPeriod(activeMonth);
-      setEndPeriod(activeMonth);
-    }
+    const activeMonth =
+      externalPeriodKey && availableMonthKeys.includes(externalPeriodKey)
+        ? externalPeriodKey
+        : availableMonthKeys[availableMonthKeys.length - 1];
+
+    setStartPeriod(activeMonth);
+    setEndPeriod(activeMonth);
+    setSelectionMode('range');
+    setQuickFilter('current');
+    setSelectedMonths([activeMonth]);
   }, [availableMonthKeys, externalPeriodKey]);
 
-  const handleQuickFilter = (type: QuickFilterType) => {
-    setQuickFilter(type);
-    if (availableMonthKeys.length === 0) return;
-    const latest = availableMonthKeys[availableMonthKeys.length - 1];
-    setEndPeriod(latest);
+  const handleQuickFilter = useCallback(
+    (type: QuickFilterType) => {
+      setQuickFilter(type);
+      setSelectionMode('range');
+      if (availableMonthKeys.length === 0) return;
 
-    if (type === 'current') {
-      const cur = externalPeriodKey || latest;
-      setStartPeriod(cur);
-      setEndPeriod(cur);
-    } else if (type === 'last3m') {
-      const idx = Math.max(0, availableMonthKeys.length - 3);
-      setStartPeriod(availableMonthKeys[idx]);
-    } else if (type === 'last6m') {
-      const idx = Math.max(0, availableMonthKeys.length - 6);
-      setStartPeriod(availableMonthKeys[idx]);
-    } else if (type === 'all') {
-      setStartPeriod(availableMonthKeys[0]);
+      const latest = availableMonthKeys[availableMonthKeys.length - 1];
+
+      if (type === 'current') {
+        const cur =
+          externalPeriodKey && availableMonthKeys.includes(externalPeriodKey)
+            ? externalPeriodKey
+            : latest;
+        setStartPeriod(cur);
+        setEndPeriod(cur);
+        setSelectedMonths([cur]);
+      } else if (type === 'last3m') {
+        const idx = Math.max(0, availableMonthKeys.length - 3);
+        const range = availableMonthKeys.slice(idx);
+        setStartPeriod(range[0]);
+        setEndPeriod(latest);
+        setSelectedMonths(range);
+      } else if (type === 'last6m') {
+        const idx = Math.max(0, availableMonthKeys.length - 6);
+        const range = availableMonthKeys.slice(idx);
+        setStartPeriod(range[0]);
+        setEndPeriod(latest);
+        setSelectedMonths(range);
+      } else if (type === 'all') {
+        setStartPeriod(availableMonthKeys[0]);
+        setEndPeriod(latest);
+        setSelectedMonths(availableMonthKeys);
+      }
+    },
+    [availableMonthKeys, externalPeriodKey]
+  );
+
+  const selectMonthRange = useCallback(
+    (startKey: string, endKey: string) => {
+      if (!availableMonthKeys.includes(startKey) || !availableMonthKeys.includes(endKey)) {
+        return;
+      }
+      const sIdx = availableMonthKeys.indexOf(startKey);
+      const eIdx = availableMonthKeys.indexOf(endKey);
+      const minIdx = Math.min(sIdx, eIdx);
+      const maxIdx = Math.max(sIdx, eIdx);
+      const range = availableMonthKeys.slice(minIdx, maxIdx + 1);
+
+      setSelectionMode('range');
+      setStartPeriod(availableMonthKeys[minIdx]);
+      setEndPeriod(availableMonthKeys[maxIdx]);
+      setSelectedMonths(range);
+    },
+    [availableMonthKeys]
+  );
+
+  const toggleMonthSelection = useCallback(
+    (monthKey: string) => {
+      if (!availableMonthKeys.includes(monthKey)) return;
+
+      setSelectionMode('custom');
+      setSelectedMonths((prev) => {
+        const base = prev.length > 0 ? prev : startPeriod ? [startPeriod] : [];
+        const exists = base.includes(monthKey);
+        const next = exists
+          ? base.length > 1
+            ? base.filter((k) => k !== monthKey)
+            : base
+          : sortPeriodKeys([...base, monthKey]);
+
+        if (next.length > 0) {
+          setStartPeriod(next[0]);
+          setEndPeriod(next[next.length - 1]);
+        }
+        return next;
+      });
+    },
+    [availableMonthKeys, startPeriod]
+  );
+
+  const activeRangeKeys = useMemo(() => {
+    if (availableMonthKeys.length === 0) return [];
+
+    if (selectionMode === 'custom' && selectedMonths.length > 0) {
+      const validCustom = sortPeriodKeys(
+        selectedMonths.filter((k) => availableMonthKeys.includes(k))
+      );
+      if (validCustom.length > 0) return validCustom;
     }
-  };
 
-  // ۴. موتور تجمیع داده‌های روزانه در بازه زمانی تعیین‌شده
-  const multiMonthDailyRecords = useMemo((): MultiMonthDailyRecord[] => {
-    if (availableMonthKeys.length === 0 || !startPeriod || !endPeriod) {
-      return (effectiveDailyRecords as MultiMonthDailyRecord[]) || [];
-    }
-
+    if (!startPeriod || !endPeriod) return [];
     const startIdx = availableMonthKeys.indexOf(startPeriod);
     const endIdx = availableMonthKeys.indexOf(endPeriod);
-    const validRange = availableMonthKeys.slice(
+    if (startIdx === -1 || endIdx === -1) return [];
+
+    return availableMonthKeys.slice(
       Math.min(startIdx, endIdx),
       Math.max(startIdx, endIdx) + 1
     );
+  }, [availableMonthKeys, selectionMode, selectedMonths, startPeriod, endPeriod]);
+
+  const activePeriodLabel = useMemo(() => {
+    if (activeRangeKeys.length === 0) return 'انتخاب دوره';
+    if (activeRangeKeys.length === 1) return formatPeriodKeyLabel(activeRangeKeys[0]);
+
+    const firstLabel = formatPeriodKeyLabel(activeRangeKeys[0]);
+    const lastLabel = formatPeriodKeyLabel(activeRangeKeys[activeRangeKeys.length - 1]);
+    return selectionMode === 'custom'
+      ? `${activeRangeKeys.length} ماه انتخابی (${firstLabel} تا ${lastLabel})`
+      : `${firstLabel} تا ${lastLabel}`;
+  }, [activeRangeKeys, selectionMode]);
+
+  // ۴. موتور تجمیع داده‌های روزانه در بازه یا ماه‌های انتخاب‌شده
+  const multiMonthDailyRecords = useMemo((): MultiMonthDailyRecord[] => {
+    if (activeRangeKeys.length === 0) {
+      return (effectiveDailyRecords as MultiMonthDailyRecord[]) || [];
+    }
 
     const parseH = (str?: string) => {
       if (!str) return 0;
@@ -149,7 +276,7 @@ export const useMultiMonthData = (
 
     const combined: MultiMonthDailyRecord[] = [];
 
-    validRange.forEach((mKey) => {
+    activeRangeKeys.forEach((mKey) => {
       const pMonth = allMonthsData.prod[mKey] || {};
       const sMonth = allMonthsData.stops[mKey] || {};
       const dMonth = allMonthsData.disp[mKey] || {};
@@ -177,7 +304,6 @@ export const useMultiMonthData = (
         const runH = parseH(s.departments?.kiln?.runHours);
         const stopH = parseH(s.departments?.kiln?.stopHours);
 
-        // OEE خط پخت (ظرفیت نامی کوره: ۸۳.۳۳ تن در ساعت معادل ۲۰۰۰ تن در روز)
         const availability = (runH / 24) * 100;
         const performance =
           runH > 0 ? Math.min(100, (clinker / runH / 83.33) * 100) : 0;
@@ -196,7 +322,7 @@ export const useMultiMonthData = (
           kilnRunHours: runH,
           kilnStopHours: stopH,
           clinkerStockTon: d.stocks?.clinkerDepoTon || 66200,
-          oee: oee,
+          oee,
           kilnStopCauses: s.departments?.kiln?.stopCauses || '',
         });
       });
@@ -205,13 +331,7 @@ export const useMultiMonthData = (
     return combined.length > 0
       ? combined
       : (effectiveDailyRecords as MultiMonthDailyRecord[]) || [];
-  }, [
-    allMonthsData,
-    availableMonthKeys,
-    startPeriod,
-    endPeriod,
-    effectiveDailyRecords,
-  ]);
+  }, [activeRangeKeys, allMonthsData, effectiveDailyRecords]);
 
   // ۵. محاسبه شاخص‌های خلاصه بر اساس داده‌های دوره انتخابی
   const calculatedSummary = useMemo((): CalculatedSummary => {
@@ -242,10 +362,7 @@ export const useMultiMonthData = (
         ? validOee.reduce((s, r) => s + r.oee, 0) / validOee.length
         : 75;
 
-    // اثر توقف بر افزایش مصرف حرارتی
-    const highStop = recs.filter(
-      (r) => r.kilnStopHours >= 4 && r.secThermal > 0
-    );
+    const highStop = recs.filter((r) => r.kilnStopHours >= 4 && r.secThermal > 0);
     const lowStop = recs.filter((r) => r.kilnStopHours < 4 && r.secThermal > 0);
     const avgHigh =
       highStop.length > 0
@@ -276,10 +393,11 @@ export const useMultiMonthData = (
   }, [effectiveProvidedSummary, multiMonthDailyRecords]);
 
   // ۶. خروجی اکسل جامع دوره انتخابی
-  const handleExportModalExcel = () => {
+  const handleExportModalExcel = useCallback(() => {
     if (multiMonthDailyRecords.length === 0) return;
+
     const rows = multiMonthDailyRecords.map((r) => ({
-      'دوره': r.periodKey,
+      'دوره': formatPeriodKeyLabel(r.periodKey),
       'روز': r.dayNumber,
       'تاریخ شمسی': r.jalaliDate,
       'تولید کلینکر (تن)': r.clinkerTon,
@@ -292,14 +410,19 @@ export const useMultiMonthData = (
       'دیسپاچینگ (تن)': r.dispatchTon,
       'علت توقف': r.kilnStopCauses || '-',
     }));
+
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'روند_عملیات');
-    XLSX.writeFile(wb, `روند_عملیات_${startPeriod || 'شروع'}_تا_${endPeriod || 'پایان'}.xlsx`);
-  };
+    XLSX.writeFile(
+      wb,
+      `روند_عملیات_${startPeriod || 'شروع'}_تا_${endPeriod || 'پایان'}.xlsx`
+    );
+  }, [multiMonthDailyRecords, startPeriod, endPeriod]);
 
   return {
     isLoading,
+    loadErrors,
     availableMonthKeys,
     startPeriod,
     setStartPeriod,
@@ -307,6 +430,13 @@ export const useMultiMonthData = (
     setEndPeriod,
     quickFilter,
     handleQuickFilter,
+    selectionMode,
+    setSelectionMode,
+    selectedMonths,
+    toggleMonthSelection,
+    selectMonthRange,
+    activeRangeKeys,
+    activePeriodLabel,
     multiMonthDailyRecords,
     calculatedSummary,
     effectiveSummary: calculatedSummary,

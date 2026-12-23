@@ -19,14 +19,18 @@ import {
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
 import {
-  safeFetchGovernanceJson,
-  DEFAULT_COMMITTEE_MEMBERS,
+  fetchGovernanceJson,
+  getGovernanceFilePath,
 } from '../../utils/committeeDataService';
+import { formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 const STORAGE_MEMBERS_KEY = 'enms_kiasar_committee_members_data';
 
 export const CommitteeMembersView: React.FC = () => {
-  const [membersData, setMembersData] = useState<any>(DEFAULT_COMMITTEE_MEMBERS);
+  const [membersData, setMembersData] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [selectedTierTab, setSelectedTierTab] = useState<'all' | 'steering' | 'technical'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [isEditingRaci, setIsEditingRaci] = useState<boolean>(false);
@@ -47,22 +51,39 @@ export const CommitteeMembersView: React.FC = () => {
   const [formCompetencies, setFormCompetencies] = useState('');
   const [formFocusArea, setFormFocusArea] = useState('');
 
-  // بارگذاری داده‌ها با اولویت کش محلی سپس فایل JSON
+  // بارگذاری داده‌ها با اولویت کش محلی سپس فایل JSON از مانیفست
   useEffect(() => {
-    const cached = localStorage.getItem(STORAGE_MEMBERS_KEY);
-    if (cached) {
-      try {
-        setMembersData(JSON.parse(cached));
-        return;
-      } catch {
-        localStorage.removeItem(STORAGE_MEMBERS_KEY);
+    let mounted = true;
+    const force = reloadTick > 0;
+    setLoadError(null);
+
+    if (!force) {
+      const cached = localStorage.getItem(STORAGE_MEMBERS_KEY);
+      if (cached) {
+        try {
+          setMembersData(JSON.parse(cached));
+          return;
+        } catch {
+          localStorage.removeItem(STORAGE_MEMBERS_KEY);
+        }
       }
     }
 
-    safeFetchGovernanceJson('committee-members.json', DEFAULT_COMMITTEE_MEMBERS)
-      .then((data) => setMembersData(data || DEFAULT_COMMITTEE_MEMBERS))
-      .catch(() => setMembersData(DEFAULT_COMMITTEE_MEMBERS));
-  }, []);
+    fetchGovernanceJson<any>('committee-members.json', force)
+      .then((data) => {
+        if (mounted) setMembersData(data);
+      })
+      .catch((err) => {
+        if (mounted) {
+          setMembersData(null);
+          setLoadError(formatDataLoadError(getGovernanceFilePath('committee-members.json'), err));
+        }
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   const saveToStorage = (updated: any) => {
     setMembersData(updated);
@@ -72,8 +93,7 @@ export const CommitteeMembersView: React.FC = () => {
   const handleResetToDefault = () => {
     if (!window.confirm('آیا از بازنشانی اعضای کمیته به مقادیر اولیه فایل JSON اطمینان دارید؟')) return;
     localStorage.removeItem(STORAGE_MEMBERS_KEY);
-    safeFetchGovernanceJson('committee-members.json', DEFAULT_COMMITTEE_MEMBERS)
-      .then((data) => setMembersData(data || DEFAULT_COMMITTEE_MEMBERS));
+    setReloadTick((prev) => prev + 1);
   };
 
   const steeringList = membersData?.steeringCommittee || [];
@@ -231,6 +251,15 @@ export const CommitteeMembersView: React.FC = () => {
   };
 
   if (!membersData) {
+    if (loadError) {
+      return (
+        <DataErrorBanner
+          title="خطا در بارگذاری اطلاعات اعضای کمیته انرژی"
+          errors={loadError}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      );
+    }
     return (
       <div className="enms-card p-8 text-center text-[var(--color-text-muted)]">
         در حال بارگذاری اطلاعات اعضای کمیته...

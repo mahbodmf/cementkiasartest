@@ -21,6 +21,12 @@ import { GoalCascadeView } from './subtabs/02-goal-cascade';
 import { ProjectTrackerView } from './subtabs/03-project-tracker';
 import { FinancialMvView } from './subtabs/04-financial-mv';
 import { toPersianDigits, formatPersianNumber } from '../../utils/persianUtils';
+import { DataErrorBanner } from '../../components/common/DataErrorBanner';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../services/dataManifest';
 
 const STORAGE_KEY = 'enms_energy_projects_data_v1';
 
@@ -93,55 +99,53 @@ export const EnergyObjectivesLayout: React.FC<EnergyObjectivesLayoutProps> = ({
     }
   }, []);
 
-  const loadData = useCallback(() => {
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const loadData = useCallback((forceRefresh = false) => {
     setIsLoading(true);
-    try {
-      const cached = localStorage.getItem(STORAGE_KEY);
-      if (cached) {
-        const parsed = JSON.parse(cached) as EnergyProjectsMasterData;
-        if (parsed.opportunities && parsed.projects) {
-          setData(parsed);
-          setIsLoading(false);
-          return;
+    setLoadError(null);
+    if (!forceRefresh) {
+      try {
+        const cached = localStorage.getItem(STORAGE_KEY);
+        if (cached) {
+          const parsed = JSON.parse(cached) as EnergyProjectsMasterData;
+          if (parsed.opportunities && parsed.projects) {
+            setData(parsed);
+            setIsLoading(false);
+            return;
+          }
         }
+      } catch {
+        localStorage.removeItem(STORAGE_KEY);
       }
-    } catch (e) {
-      console.warn('عدم امکان بازخوانی کش لوکال، دریافت از فایل پشتیبان:', e);
     }
 
-    fetch('/data/06-energy-objectives-projects/energy-projects.json')
-      .then((res) => {
-        if (!res.ok) throw new Error('Network error');
-        return res.text();
-      })
-      .then((text) => {
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) {
-          throw new Error('Non-JSON response');
-        }
-        const json = JSON.parse(text) as EnergyProjectsMasterData;
+    fetchPublicJson<EnergyProjectsMasterData>(
+      DATA_MANIFEST.objectivesProjects.energyProjects,
+      {
+        forceRefresh,
+        validate: (d) =>
+          Boolean(
+            d &&
+              typeof d === 'object' &&
+              Array.isArray((d as EnergyProjectsMasterData).opportunities) &&
+              Array.isArray((d as EnergyProjectsMasterData).projects)
+          ),
+      }
+    )
+      .then((json) => {
         setData(json);
         try {
           localStorage.setItem(STORAGE_KEY, JSON.stringify(json));
         } catch (err) {
           console.warn('ذخیره اولیه در localStorage ناموفق بود:', err);
         }
-        setIsLoading(false);
       })
-      .catch(() => {
-        const fallbackData: EnergyProjectsMasterData = {
-          opportunities: [],
-          targetsCascade: [],
-          projects: [],
-          financialAndMV: [],
-          summary: {
-            totalOpportunitiesCount: 0,
-            activeProjectsCount: 0,
-            totalCapexBudgetMillionRials: 0,
-            totalAnnualFinancialSavingMillionRials: 0,
-            achievedSavingPct: 0,
-          },
-        };
-        setData(fallbackData);
+      .catch((err) => {
+        setData(null);
+        setLoadError(formatDataLoadError(DATA_MANIFEST.objectivesProjects.energyProjects, err));
+      })
+      .finally(() => {
         setIsLoading(false);
       });
   }, []);
@@ -153,7 +157,7 @@ export const EnergyObjectivesLayout: React.FC<EnergyObjectivesLayoutProps> = ({
       )
     ) {
       localStorage.removeItem(STORAGE_KEY);
-      loadData();
+      loadData(true);
       showNotification('داده‌ها با موفقیت به مقادیر پیش‌فرض بازنشانی شدند.');
     }
   };
@@ -359,6 +363,16 @@ export const EnergyObjectivesLayout: React.FC<EnergyObjectivesLayoutProps> = ({
       icon: Calculator,
     },
   ];
+
+  if (loadError) {
+    return (
+      <DataErrorBanner
+        title="خطا در بارگذاری داده‌های اهداف و پروژه‌های انرژی"
+        errors={loadError}
+        onRetry={() => loadData(true)}
+      />
+    );
+  }
 
   if (isLoading || !data) {
     return (

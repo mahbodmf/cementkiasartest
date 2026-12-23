@@ -10,43 +10,49 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
-import { safeFetchPublicJson } from '../../../../services/configService';
+import { DATA_MANIFEST, fetchPublicJson, formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 interface PolicyViewProps {
   isEditing?: boolean;
 }
 
-const DEFAULT_POLICY_FALLBACK = {
-  title: 'خط‌مشی سیستم مدیریت انرژی (ISO 50001:2018)',
-  documentCode: 'EnMS-POL-01',
-  version: '1.0',
-  approvalDate: '',
-  vision: '',
-  mission: '',
-  statement: '',
-  commitments: [],
-  signatory: { name: '', title: '' },
-};
-
 export const PolicyView: React.FC<PolicyViewProps> = ({ isEditing: externalIsEditing = false }) => {
   const [policyData, setPolicyData] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(externalIsEditing);
+  const [reloadTick, setReloadTick] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
-    safeFetchPublicJson<any>(
-      '/data/02-organization-context/energy-policy.json',
-      DEFAULT_POLICY_FALLBACK,
-      { storageKey: 'enms_energy_policy_v1' }
-    ).then((data) => {
-      if (isMounted && data && typeof data === 'object') {
-        setPolicyData(data);
-      }
-    });
+    setLoadError(null);
+    fetchPublicJson<any>(DATA_MANIFEST.organizationContext.energyPolicy, {
+      forceRefresh: reloadTick > 0,
+      validate: (d) => Boolean(d && typeof d === 'object'),
+    })
+      .then((data) => {
+        if (isMounted) setPolicyData(data);
+      })
+      .catch((err) => {
+        if (isMounted) {
+          setPolicyData(null);
+          setLoadError(formatDataLoadError(DATA_MANIFEST.organizationContext.energyPolicy, err));
+        }
+      });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
+
+  if (loadError) {
+    return (
+      <DataErrorBanner
+        title="خطا در بارگذاری بیانیه خط‌مشی انرژی"
+        errors={loadError}
+        onRetry={() => setReloadTick((prev) => prev + 1)}
+      />
+    );
+  }
 
   if (!policyData) {
     return (

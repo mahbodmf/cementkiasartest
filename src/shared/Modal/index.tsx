@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   X,
   FileSpreadsheet,
@@ -11,7 +11,8 @@ import {
 import { EnMSMasterDataset, ThemeMode } from '../../types';
 import { toPersianDigits } from '../../utils/persianUtils';
 import { sanitizeCsvCell } from '../../utils/securityUtils';
-import { contextData } from '../../data/contextSeuData';
+import { useData } from '../../context/DataContext';
+import { DataErrorBanner } from '../../components/common/DataErrorBanner';
 
 interface DatasetViewerModalProps {
   isOpen: boolean;
@@ -36,9 +37,19 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
 }) => {
   const [activeSheet, setActiveSheet] = useState<SheetKey>('Energy_Performance_EnPI');
   const [searchFilter, setSearchFilter] = useState('');
+  const { getDataset, getDatasetError, loadDataset, dataErrors } = useData();
+
+  useEffect(() => {
+    if (isOpen) {
+      void loadDataset('seu-registry');
+    }
+  }, [isOpen, loadDataset]);
 
   if (!isOpen) return null;
 
+  const seuDataset = getDataset<{ seuRegistry?: any[] }>('seu-registry');
+  const seuRows = Array.isArray(seuDataset?.seuRegistry) ? seuDataset!.seuRegistry! : [];
+  const seuError = getDatasetError('seu-registry');
   const isDark = theme === 'dark';
 
   const sheets: { id: SheetKey; titleFa: string; sheetName: string; descriptionFa: string; count: number }[] = [
@@ -82,7 +93,7 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
       titleFa: '۶. شناسنامه مصارف بارز انرژی (SEU)',
       sheetName: 'Context_SEU_Data',
       descriptionFa: 'تجهیزات بارز، توان نامی (kW)، حامل انرژی، متغیرهای اثرگذار، پتانسیل‌های بهبود و کدهای کنتور',
-      count: (contextData?.seuRegistry || []).length,
+      count: seuRows.length,
     },
   ];
 
@@ -99,7 +110,7 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
       case 'Inventory_Silos':
         return dataset?.inventorySilos || [];
       case 'Context_SEU_Data':
-        return contextData?.seuRegistry || [];
+        return seuRows;
       default:
         return [];
     }
@@ -219,7 +230,17 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
         </div>
 
         {/* جدول نمایش داده‌ها */}
-        <div className="flex-1 overflow-auto p-4 sm:px-6">
+        <div className="flex-1 overflow-auto p-4 sm:px-6 space-y-3">
+          {(dataErrors.length > 0 || (activeSheet === 'Context_SEU_Data' && seuError)) && (
+            <DataErrorBanner
+              title="خطا در بارگذاری فایل‌های پایگاه داده"
+              errors={
+                activeSheet === 'Context_SEU_Data' && seuError
+                  ? [{ filePath: '/data/seu-registry.json', message: seuError }]
+                  : dataErrors.map((e) => ({ filePath: e.filePath, message: e.message }))
+              }
+            />
+          )}
           <div className="enms-table-container">
             <table className="enms-table">
               <thead>

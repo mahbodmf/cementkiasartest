@@ -21,7 +21,11 @@ export type MainTabId =
   | '05-energy-committee'
   | '06-energy-objectives-projects'
   | 'google-drive'
-  | '07-google-drive';
+  | '07-google-drive'
+  | 'data-hub'
+  | '08-data-hub-archive'
+  | 'help'
+  | '09-help-guide';
 
 export type OperationsSubTabId = 'production' | 'stops' | 'dispatch' | 'analytics' | 'intelligence';
 
@@ -36,7 +40,8 @@ export type MonitoringSubTabId =
   | 'cusum-deviations'
   | 'electrical-breakdown'
   | 'operations-downtime'
-  | 'inventory-dispatch';
+  | 'inventory-dispatch'
+  | 'deviations-events';
 
 export type EnergyReviewSubTabId =
   | 'departments'

@@ -43,6 +43,9 @@ import {
   Archive,
   Gauge,
   HardDrive,
+  ShieldAlert,
+  Database,
+  HelpCircle,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -89,6 +92,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isCommitteeActive = currentMainTab === 'energy-committee' || currentMainTab === '05-energy-committee';
   const isObjectivesActive = currentMainTab === 'energy-objectives' || currentMainTab === '06-energy-objectives-projects';
   const isGoogleDriveActive = currentMainTab === 'google-drive' || currentMainTab === '07-google-drive';
+  const isDataHubActive = currentMainTab === 'data-hub' || currentMainTab === '08-data-hub-archive';
+  const isHelpActive = currentMainTab === 'help' || currentMainTab === '09-help-guide';
 
   const activeMainClass = 'bg-[var(--color-primary-bg)] text-[var(--color-primary)] font-bold border border-[var(--color-primary-border)] shadow-sm';
   const inactiveMainClass = 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-hover)]';
@@ -363,6 +368,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <span>شاخص‌های عملکرد انرژی (EnPIs)</span>
               </button>
               <button
+                onClick={() => onMonitoringSubTabChange('electrical')}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md transition text-[11px] ${
+                  monitoringSubTab === 'electrical' || monitoringSubTab === 'electrical-breakdown'
+                    ? activeSubClass
+                    : inactiveSubClass
+                }`}
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>تفکیک مصارف برق دپارتمان‌ها</span>
+              </button>
+              <button
                 onClick={() => onMonitoringSubTabChange('baseline')}
                 className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md transition text-[11px] ${
                   monitoringSubTab === 'baseline' ? activeSubClass : inactiveSubClass
@@ -370,6 +386,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
               >
                 <GitCommit className="w-3.5 h-3.5" />
                 <span>خطوط مبنا و تحلیل رگرسیون</span>
+              </button>
+              <button
+                onClick={() => onMonitoringSubTabChange('deviations-events')}
+                className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md transition text-[11px] ${
+                  monitoringSubTab === 'deviations-events' ? activeSubClass : inactiveSubClass
+                }`}
+              >
+                <ShieldAlert className="w-3.5 h-3.5" />
+                <span>دفتر ثبت انحرافات و رویدادها</span>
               </button>
             </div>
           )}
@@ -483,8 +508,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
         </div>
 
-        {/* ۸. اسناد ابری و Google Drive */}
-        <div className="pt-2 mt-2 border-t border-[var(--color-border)]">
+        {/* ۸. اسناد ابری و Google Drive و مرکز ورود داده */}
+        <div className="pt-2 mt-2 border-t border-[var(--color-border)] space-y-1">
+          <button
+            onClick={() => onMainTabChange('08-data-hub-archive')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg transition ${
+              isDataHubActive ? activeMainClass : inactiveMainClass
+            }`}
+          >
+            <Database className="w-4 h-4 shrink-0" />
+            {!isCollapsed && <span>مرکز ورود داده و آرشیو</span>}
+          </button>
           <button
             onClick={() => onMainTabChange('07-google-drive')}
             className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg transition ${
@@ -493,6 +527,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
           >
             <HardDrive className="w-4 h-4 shrink-0" />
             {!isCollapsed && <span>اسناد ابری (Google Drive)</span>}
+          </button>
+          <button
+            onClick={() => onMainTabChange('09-help-guide')}
+            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg transition ${
+              isHelpActive ? activeMainClass : inactiveMainClass
+            }`}
+          >
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            {!isCollapsed && <span>راهنمای کاربری و دستورالعمل‌ها</span>}
           </button>
         </div>
       </nav>

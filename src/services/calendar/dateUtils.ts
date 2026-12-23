@@ -1,6 +1,11 @@
 import { JalaliDate, GregorianDate, DateRange, HolidayItem, CalendarPreset, CalendarFormatOptions } from './types';
-import { gregorianToJalali, jalaliToGregorian, getDaysInJalaliMonth } from './jalaliEngine';
-import { safeFetchPublicJson } from '../configService';
+import {
+  JALALI_MONTH_NAMES,
+  gregorianToJalali,
+  jalaliToGregorian,
+  getDaysInJalaliMonth,
+} from './jalaliEngine';
+import { DATA_MANIFEST, fetchPublicJson, formatDataLoadError } from '../dataManifest';
 
 const HOLIDAYS_STORAGE_KEY = 'enms_calendar_holidays_v1';
 
@@ -13,47 +18,51 @@ function readCachedHolidays(): HolidayItem[] {
       if (Array.isArray(parsed)) return parsed as HolidayItem[];
     }
   } catch {
-    // ignore invalid localStorage cache
+    localStorage.removeItem(HOLIDAYS_STORAGE_KEY);
   }
   return [];
 }
 
 let holidays: HolidayItem[] = readCachedHolidays();
 let holidaysLoaded = false;
+let holidaysLoadError: string | null = null;
 
-export async function loadHolidaysData(): Promise<HolidayItem[]> {
-  if (holidaysLoaded && holidays.length > 0) return holidays;
-  const loaded = await safeFetchPublicJson<HolidayItem[]>(
-    '/data/calendar/holidaysData.json',
-    holidays,
-    { storageKey: HOLIDAYS_STORAGE_KEY }
-  );
-  if (Array.isArray(loaded)) {
+export function getHolidaysLoadError(): string | null {
+  return holidaysLoadError;
+}
+
+export async function loadHolidaysData(forceRefresh = false): Promise<HolidayItem[]> {
+  if (!forceRefresh && holidaysLoaded && holidays.length > 0) return holidays;
+  try {
+    const loaded = await fetchPublicJson<HolidayItem[]>(DATA_MANIFEST.calendar.holidays, {
+      forceRefresh,
+      validate: (d) => Array.isArray(d),
+    });
     holidays = loaded;
     holidaysLoaded = true;
+    holidaysLoadError = null;
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem(HOLIDAYS_STORAGE_KEY, JSON.stringify(loaded));
+      } catch {
+        // ignore quota errors
+      }
+    }
+    return holidays;
+  } catch (err) {
+    holidaysLoadError = formatDataLoadError(DATA_MANIFEST.calendar.holidays, err);
+    throw err;
   }
-  return holidays;
 }
 
 // پیش‌بارگذاری غیرمسدودکننده در مرورگر جهت دسترسی همگام getHolidayInfo
 if (typeof window !== 'undefined') {
-  void loadHolidaysData();
+  void loadHolidaysData().catch((err) => {
+    console.error(formatDataLoadError(DATA_MANIFEST.calendar.holidays, err));
+  });
 }
 
-export const PERSIAN_MONTH_NAMES = [
-  'فروردین',
-  'اردیبهشت',
-  'خرداد',
-  'تیر',
-  'مرداد',
-  'شهریور',
-  'مهر',
-  'آبان',
-  'آذر',
-  'دی',
-  'بهمن',
-  'اسفند',
-];
+export const PERSIAN_MONTH_NAMES: readonly string[] = JALALI_MONTH_NAMES;
 
 export const PERSIAN_WEEK_DAYS = [
   'شنبه',
@@ -105,13 +114,34 @@ export function formatJalaliToString(j: JalaliDate, usePersianDigits: boolean = 
  */
 export function parseJalaliString(str: string): JalaliDate | null {
   if (!str) return null;
-  // تبدیل اعداد فارسی به انگلیسی قبل از پارس
-  const normalized = str.replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)));
-  const parts = normalized.split(/[-/]/).map((p) => parseInt(p, 10));
-  if (parts.length >= 3 && !isNaN(parts[0]) && !isNaN(parts[1]) && !isNaN(parts[2])) {
-    return { year: parts[0], month: parts[1], day: parts[2] };
+  // تبدیل اعداد فارسی و عربی به انگلیسی قبل از پارس
+  const normalized = String(str)
+    .replace(/[۰-۹]/g, (d) => String('۰۱۲۳۴۵۶۷۸۹'.indexOf(d)))
+    .replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)))
+    .trim()
+    .replace(/[-–.\s]+/g, '/');
+
+  const match = normalized.match(/(\d{4})\/(\d{1,2})\/(\d{1,2})/);
+  if (!match) return null;
+
+  const year = parseInt(match[1], 10);
+  const month = parseInt(match[2], 10);
+  const day = parseInt(match[3], 10);
+  if (
+    !Number.isFinite(year) ||
+    !Number.isFinite(month) ||
+    !Number.isFinite(day) ||
+    year < 1200 ||
+    year > 1600 ||
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31
+  ) {
+    return null;
   }
-  return null;
+  const maxDay = getDaysInJalaliMonth(year, month);
+  return { year, month, day: Math.min(day, maxDay) };
 }
 
 /**

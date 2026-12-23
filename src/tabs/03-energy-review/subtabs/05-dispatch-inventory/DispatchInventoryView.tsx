@@ -8,6 +8,8 @@ import {
   Download,
 } from 'lucide-react';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
+import { PeriodSelector } from '../../../../components/common/PeriodSelector';
+import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
 
 interface DailyDispatchRecord {
   dayNumber: number;
@@ -224,24 +226,35 @@ export const DispatchInventoryView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <div className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)]">
-              <Calendar className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-              <span className="text-[11px] text-[var(--color-text-muted)]">دوره مالی:</span>
-              <select
-                value={selectedPeriod}
-                onChange={(e) => setSelectedPeriod(e.target.value)}
-                className="bg-transparent text-xs font-mono font-bold text-[var(--color-primary)] focus:outline-none cursor-pointer"
-              >
-                {periodKeys.map((key) => {
-                  const p = allData[key];
-                  return (
-                    <option key={key} value={key} className="bg-[var(--color-bg-card)] text-[var(--color-text-primary)]">
-                      {p.monthName || key} {p.year ? toPersianDigits(p.year) : ''} ({key})
-                    </option>
-                  );
-                })}
-              </select>
-            </div>
+            <PeriodSelector
+              mode="monthly"
+              value={selectedPeriod}
+              availableKeys={sortPeriodKeys(periodKeys)}
+              periodCoverage={Object.entries(allData).reduce<Record<string, PeriodDataCoverage>>(
+                (acc, [k, v]) => {
+                  const days = Array.isArray(v?.days)
+                    ? v.days.length
+                    : Array.isArray(v?.dailyRecords)
+                    ? v.dailyRecords.length
+                    : 0;
+                  acc[k] = { recordCount: days, hasData: days > 0 };
+                  return acc;
+                },
+                {}
+              )}
+              monthNameOverrides={Object.entries(allData).reduce<Record<string, string>>(
+                (acc, [k, v]) => {
+                  if (typeof v?.monthName === 'string' && v.monthName.trim()) acc[k] = v.monthName.trim();
+                  return acc;
+                },
+                {}
+              )}
+              onSelectMonthly={setSelectedPeriod}
+              prefixLabel="دوره مالی:"
+              monthlyOnly
+              compact
+              showStepButtons
+            />
 
             <button
               onClick={handleExportExcel}

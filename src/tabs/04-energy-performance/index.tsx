@@ -1,44 +1,54 @@
 import React, { useEffect } from 'react';
-import { LineChart, Zap, Factory, Database, Gauge } from 'lucide-react';
-import { MonitoringSubTabId, DatasetId } from '../../types';
+import { LineChart, Zap, Factory, Database, Gauge, ShieldAlert, ArrowUpLeft } from 'lucide-react';
+import { MonitoringSubTabId, OperationsSubTabId, DatasetId } from '../../types';
 import { useData } from '../../context/DataContext';
 import { CusumDeviationsSubTab } from './subtabs/cusum-deviations';
 import { ElectricalBreakdownSubTab } from './subtabs/electrical-breakdown';
-import { OperationsDowntimeSubTab } from './subtabs/operations-downtime';
-import { InventoryDispatchSubTab } from './subtabs/inventory-dispatch';
 import { EnpiDashboardView } from './subtabs/enpis/EnpiDashboardView';
+import { DeviationsEventsRegister } from './subtabs/deviations-events';
+import { DataErrorBanner } from '../../components/common/DataErrorBanner';
 
 interface EnergyPerformanceCoordinatorProps {
   activeSubTab: MonitoringSubTabId;
   onSubTabChange: (subTab: MonitoringSubTabId) => void;
+  onNavigateToOperations?: (subTab: OperationsSubTabId) => void;
 }
 
 export const EnergyPerformanceCoordinator: React.FC<EnergyPerformanceCoordinatorProps> = ({
   activeSubTab,
   onSubTabChange,
+  onNavigateToOperations,
 }) => {
-  const { loadDataset, loadMultipleDatasets, isDatasetLoading } = useData();
+  const { loadDataset, loadMultipleDatasets, isDatasetLoading, getDatasetError } = useData();
+
+  const normalizedSubTab: MonitoringSubTabId =
+    activeSubTab === 'baseline'
+      ? 'cusum'
+      : activeSubTab === 'electrical-breakdown'
+      ? 'electrical'
+      : activeSubTab === 'operations' ||
+        activeSubTab === 'operations-downtime' ||
+        activeSubTab === 'inventory' ||
+        activeSubTab === 'inventory-dispatch'
+      ? 'cusum'
+      : activeSubTab;
 
   // نگاشت هر زیرشاخه به دیتاست‌های وابسته به منظور واکشی تنبل (Lazy Load on Demand)
   useEffect(() => {
-    switch (activeSubTab) {
+    switch (normalizedSubTab) {
       case 'cusum':
-      case 'baseline':
         loadDataset('enpi-performance');
         break;
       case 'electrical':
         loadDataset('electrical-energy');
         break;
-      case 'operations':
-        loadDataset('production-operations');
-        break;
-      case 'inventory':
-        loadMultipleDatasets(['dispatch-sales', 'inventory-silos']);
+      case 'deviations-events':
+        loadMultipleDatasets(['enpi-performance', 'production-operations', 'inventory-silos']);
         break;
       case 'enpis':
         break;
     }
-  }, [activeSubTab, loadDataset, loadMultipleDatasets]);
+  }, [normalizedSubTab, loadDataset, loadMultipleDatasets]);
 
   const subTabs: {
     id: MonitoringSubTabId;
@@ -68,41 +78,61 @@ export const EnergyPerformanceCoordinator: React.FC<EnergyPerformanceCoordinator
       datasetId: 'electrical-energy',
     },
     {
-      id: 'operations',
-      title: 'بهره‌برداری و توقفات اضطراری',
-      description: 'ساعات کارکرد، نرخ آمادگی و علل توقفات خطوط',
-      icon: Factory,
-      datasetId: 'production-operations',
-    },
-    {
-      id: 'inventory',
-      title: 'سیلوها و تحویل سیمان',
-      description: 'سطح موجودی کلینکر، مواد خام و بارگیری روزانه',
-      icon: Database,
-      datasetId: 'inventory-silos',
+      id: 'deviations-events',
+      title: 'دفتر ثبت انحرافات و رویدادها',
+      description: 'ثبت و پیگیری عدم انطباق‌های انرژی، توقفات و هشدارهای سیلو',
+      icon: ShieldAlert,
     },
   ];
 
-  const normalizedSubTab: MonitoringSubTabId =
-    activeSubTab === 'baseline' ? 'cusum' : activeSubTab;
   const currentTabDef = subTabs.find((t) => t.id === normalizedSubTab) || subTabs[0];
   const isLoading = currentTabDef.datasetId ? isDatasetLoading(currentTabDef.datasetId) : false;
+  const currentDatasetError = currentTabDef.datasetId ? getDatasetError(currentTabDef.datasetId) : null;
 
   return (
     <div className="flex flex-col gap-6">
-      {/* سربرگ بخش پایش بند ۹.۱ استاندارد ISO 50001 با تب‌های قرصی */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-[var(--color-border)]">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="enms-badge badge-success font-mono">بند ۹.۱ استاندارد ISO 50001:2018</span>
-            <span className="text-xs text-[var(--color-text-muted)] font-medium">پایش، اندازه‌گیری، تحلیل و ارزیابی</span>
+      {/* سربرگ بخش پایش بند ۹.۱ استاندارد ISO 50001 با تب‌های یکپارچه و میان‌بر به عملیات */}
+      <div className="flex flex-col gap-3 pb-3 border-b border-[var(--color-border)]">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="enms-badge badge-success font-mono">بند ۹.۱ استاندارد ISO 50001:2018</span>
+              <span className="text-xs text-[var(--color-text-muted)] font-medium">پایش، اندازه‌گیری، تحلیل و ارزیابی</span>
+            </div>
+            <h2 className="text-xl font-extrabold text-[var(--color-text-primary)] mt-1">
+              پایش جامع عملکرد انرژی و خطوط مبنا
+            </h2>
           </div>
-          <h2 className="text-xl font-extrabold text-[var(--color-text-primary)] mt-1">
-            پایش جامع عملکرد انرژی و بهره‌برداری کارخانه سیمان کیاسر
-          </h2>
+
+          {/* میان‌برهای مستقیم به زیرتب‌های متناظر در «عملیات تولید و بهره‌برداری» */}
+          {onNavigateToOperations && (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-[11px] text-[var(--color-text-muted)]">میان‌بر به عملیات:</span>
+              <button
+                type="button"
+                onClick={() => onNavigateToOperations('stops')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-card-subtle)] hover:border-[var(--color-warning)] text-xs font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition cursor-pointer"
+                title="مشاهده تحلیل توقفات و کارکرد خطوط در بخش عملیات تولید و بهره‌برداری"
+              >
+                <Factory className="w-3.5 h-3.5 text-amber-500" />
+                <span>بهره‌برداری و توقفات خطوط</span>
+                <ArrowUpLeft className="w-3 h-3 text-[var(--color-text-muted)]" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigateToOperations('dispatch')}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-card-subtle)] hover:border-[var(--color-primary)] text-xs font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition cursor-pointer"
+                title="مشاهده سیلوها، دیسپاچ و تحویل سیمان در بخش عملیات تولید و بهره‌برداری"
+              >
+                <Database className="w-3.5 h-3.5 text-cyan-500" />
+                <span>سیلوها و تحویل سیمان</span>
+                <ArrowUpLeft className="w-3 h-3 text-[var(--color-text-muted)]" />
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* لیست گزینه‌های زیرشاخه به صورت تب‌های ناوبری */}
+        {/* نوار داخلی تب‌های پایش عملکرد */}
         <div className="enms-tab-pills" role="tablist">
           {subTabs.map((tab) => {
             const Icon = tab.icon;
@@ -139,11 +169,17 @@ export const EnergyPerformanceCoordinator: React.FC<EnergyPerformanceCoordinator
         </div>
       ) : (
         <>
+          {currentDatasetError && currentTabDef.datasetId && (
+            <DataErrorBanner
+              title={`خطا در بارگذاری داده‌های ${currentTabDef.title}`}
+              errors={currentDatasetError}
+              onRetry={() => void loadDataset(currentTabDef.datasetId!, true)}
+            />
+          )}
           {normalizedSubTab === 'cusum' && <CusumDeviationsSubTab />}
           {normalizedSubTab === 'enpis' && <EnpiDashboardView />}
           {normalizedSubTab === 'electrical' && <ElectricalBreakdownSubTab />}
-          {normalizedSubTab === 'operations' && <OperationsDowntimeSubTab />}
-          {normalizedSubTab === 'inventory' && <InventoryDispatchSubTab />}
+          {normalizedSubTab === 'deviations-events' && <DeviationsEventsRegister />}
         </>
       )}
     </div>

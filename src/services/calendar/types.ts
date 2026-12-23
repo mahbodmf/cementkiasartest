@@ -37,3 +37,35 @@ export interface CalendarFormatOptions {
   persianDigits?: boolean;
   format?: 'short' | 'medium' | 'long' | 'full';
 }
+
+export type PeriodMode = 'monthly' | 'seasonal' | 'yearly';
+
+export type JalaliSeasonId = 'spring' | 'summer' | 'autumn' | 'winter';
+
+export interface JalaliMonthMeta {
+  code: string; // '01'..'12'
+  month: number; // 1..12
+  name: string;
+}
+
+export interface JalaliSeasonMeta {
+  id: JalaliSeasonId;
+  label: string;
+  rangeLabel: string;
+  months: string[];
+}
+
+export interface PeriodDataCoverage {
+  recordCount: number;
+  hasData: boolean;
+}
+
+export interface ParsedPeriodKey {
+  key: string;
+  year: number;
+  month: number;
+  yearStr: string;
+  monthCode: string;
+  monthName: string;
+}
+

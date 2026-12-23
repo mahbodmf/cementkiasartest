@@ -25,19 +25,21 @@ import { useData } from '../../../../context/DataContext';
 import { useTheme } from '../../../../context/ThemeContext';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import { useBaselinesConfig } from '../../../../services/configService';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 export const CusumDeviationsSubTab: React.FC = () => {
-  const { getFilteredData } = useData();
+  const { getFilteredData, getDatasetError, loadDataset } = useData();
   const { isDark } = useTheme();
-  const baselinesConfig = useBaselinesConfig();
+  const { baselines: baselinesConfig, error: baselinesError, reload: reloadBaselines } = useBaselinesConfig();
   const data = getFilteredData<EnergyPerformanceEnPI>('enpi-performance');
+  const datasetError = getDatasetError('enpi-performance');
 
   // محاسبات شاخص‌های عملکردی دوره
   const totalDays = data.length || 1;
   const avgElectricSEC = data.reduce((acc, d) => acc + d.SEC_Electric_Actual, 0) / totalDays;
   const avgThermalSEC = data.reduce((acc, d) => acc + d.SEC_Thermal_Actual, 0) / totalDays;
-  const targetElectric = baselinesConfig.target_electric_kwh_ton;
-  const targetThermal = baselinesConfig.target_thermal_kcal_kg;
+  const targetElectric = baselinesConfig?.target_electric_kwh_ton ?? 0;
+  const targetThermal = baselinesConfig?.target_thermal_kcal_kg ?? 0;
 
   const latestRow = data[data.length - 1] || {
     CUSUM_Electric: 0,
@@ -48,9 +50,20 @@ export const CusumDeviationsSubTab: React.FC = () => {
 
   const gridColor = isDark ? '#334155' : '#e2e8f0';
   const textColor = isDark ? '#94a3b8' : '#64748b';
+  const combinedErrors = [baselinesError, datasetError].filter(Boolean) as string[];
 
   return (
     <div className="flex flex-col gap-6">
+      {combinedErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در دریافت داده‌ها یا خط مبنای انرژی"
+          errors={combinedErrors}
+          onRetry={() => {
+            reloadBaselines();
+            void loadDataset('enpi-performance', true);
+          }}
+        />
+      )}
       {/* ردیف سنجه‌های کارت KPI برای CUSUM و انحرافات */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         {/* میانگین مصرف ویژه برق */}
@@ -278,8 +291,8 @@ export const CusumDeviationsSubTab: React.FC = () => {
             </thead>
             <tbody>
               {data.slice(-15).reverse().map((row) => {
-                const isElecOk = row.SEC_Electric_Actual <= baselinesConfig.target_electric_kwh_ton;
-                const isThermOk = row.SEC_Thermal_Actual <= baselinesConfig.target_thermal_kcal_kg;
+                const isElecOk = targetElectric > 0 && row.SEC_Electric_Actual <= targetElectric;
+                const isThermOk = targetThermal > 0 && row.SEC_Thermal_Actual <= targetThermal;
 
                 return (
                   <tr key={row.Date}>
@@ -288,7 +301,7 @@ export const CusumDeviationsSubTab: React.FC = () => {
                       {toPersianDigits(row.SEC_Electric_Actual.toFixed(1))}
                     </td>
                     <td className="font-mono text-[var(--color-text-muted)]">
-                      {toPersianDigits(baselinesConfig.target_electric_kwh_ton)}
+                      {targetElectric > 0 ? toPersianDigits(targetElectric) : '—'}
                     </td>
                     <td
                       className={`font-mono font-bold ${
@@ -304,7 +317,7 @@ export const CusumDeviationsSubTab: React.FC = () => {
                       {toPersianDigits(row.SEC_Thermal_Actual)}
                     </td>
                     <td className="font-mono text-[var(--color-text-muted)]">
-                      {toPersianDigits(baselinesConfig.target_thermal_kcal_kg)}
+                      {targetThermal > 0 ? toPersianDigits(targetThermal) : '—'}
                     </td>
                     <td className="font-mono text-[var(--color-text-secondary)]">
                       {toPersianDigits(formatPersianNumber(row.CUSUM_Thermal))}

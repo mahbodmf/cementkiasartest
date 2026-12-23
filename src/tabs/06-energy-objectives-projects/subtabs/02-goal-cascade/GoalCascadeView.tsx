@@ -20,7 +20,8 @@ import { toPersianDigits } from '../../../../utils/persianUtils';
 import { TargetModal } from './components/TargetModal';
 import { TargetCard } from './components/TargetCard';
 import { GoalAlignmentGraph } from './components/GoalAlignmentGraph';
-import { safeFetchPublicJson } from '../../../../services/configService';
+import { DATA_MANIFEST, fetchPublicJson, formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 export interface BscKpiItem {
   perspective?: string;
@@ -63,19 +64,31 @@ export const GoalCascadeView: React.FC<GoalCascadeViewProps> = ({
 
   const [allRawStrategies, setAllRawStrategies] = useState<BscStrategyItem[]>([]);
   const [isLoadingBsc, setIsLoadingBsc] = useState<boolean>(true);
+  const [bscError, setBscError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [collapsedStrategies, setCollapsedStrategies] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState<string>('');
 
   useEffect(() => {
     let isMounted = true;
-    safeFetchPublicJson<{ strategies?: BscStrategyItem[] }>(
-      '/data/02-organization-context/strategies-bsc.json',
-      { strategies: [] },
-      { storageKey: 'enms_strategies_bsc_v1' }
+    setIsLoadingBsc(true);
+    setBscError(null);
+    fetchPublicJson<{ strategies?: BscStrategyItem[] }>(
+      DATA_MANIFEST.organizationContext.strategiesBsc,
+      {
+        forceRefresh: reloadTick > 0,
+        validate: (d) => Boolean(d && typeof d === 'object' && Array.isArray((d as any).strategies)),
+      }
     )
       .then((data) => {
-        if (isMounted && data && Array.isArray(data.strategies)) {
+        if (isMounted && Array.isArray(data.strategies)) {
           setAllRawStrategies(data.strategies);
+        }
+      })
+      .catch((err) => {
+        if (isMounted) {
+          setAllRawStrategies([]);
+          setBscError(formatDataLoadError(DATA_MANIFEST.organizationContext.strategiesBsc, err));
         }
       })
       .finally(() => {
@@ -84,7 +97,17 @@ export const GoalCascadeView: React.FC<GoalCascadeViewProps> = ({
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
+
+  if (bscError) {
+    return (
+      <DataErrorBanner
+        title="خطا در بارگذاری استراتژی‌های BSC جهت آبشار اهداف"
+        errors={bscError}
+        onRetry={() => setReloadTick((prev) => prev + 1)}
+      />
+    );
+  }
 
   /**
    * شرط تشخیص شاخص با مسئولیت مدیریت انرژی

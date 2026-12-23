@@ -27,22 +27,22 @@ import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianU
 import { FISCAL_QUARTERS } from '../../../../utils/fiscalYearUtils';
 import { sanitizeSafeUrl } from '../../../../utils/securityUtils';
 import {
-  safeFetchGovernanceJson,
-  DEFAULT_COMMITTEE_MEMBERS,
-  DEFAULT_MEETING_MINUTES,
+  fetchGovernanceJson,
+  getGovernanceFilePath,
 } from '../../utils/committeeDataService';
+import { formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../../../components/common/DataErrorBanner';
 
 const STORAGE_MINUTES_KEY = 'enms_kiasar_meeting_minutes_data';
 
 export const MeetingMinutesView: React.FC = () => {
-  const [minutesList, setMinutesList] = useState<any[]>(DEFAULT_MEETING_MINUTES);
-  const [committeeMembers, setCommitteeMembers] = useState<any[]>([
-    ...DEFAULT_COMMITTEE_MEMBERS.steeringCommittee,
-    ...DEFAULT_COMMITTEE_MEMBERS.technicalWorkingGroup,
-  ]);
+  const [minutesList, setMinutesList] = useState<any[]>([]);
+  const [committeeMembers, setCommitteeMembers] = useState<any[]>([]);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [showFormModal, setShowFormModal] = useState<boolean>(false);
   const [isEditingExisting, setIsEditingExisting] = useState<boolean>(false);
-  const [selectedMinute, setSelectedMinute] = useState<any | null>(DEFAULT_MEETING_MINUTES[0]);
+  const [selectedMinute, setSelectedMinute] = useState<any | null>(null);
 
   // فیلدهای فرم ثبت / ویرایش صورت‌جلسه
   const [formId, setFormId] = useState('');
@@ -76,48 +76,71 @@ export const MeetingMinutesView: React.FC = () => {
   const [formAttachments, setFormAttachments] = useState<any[]>([]);
   const [newAttachmentName, setNewAttachmentName] = useState('');
 
-  // ۱. بارگذاری همزمان صورت‌جلسات و اعضای کمیته
+  // ۱. بارگذاری همزمان صورت‌جلسات و اعضای کمیته از مانیفست
   useEffect(() => {
-    // بارگذاری لیست اعضا برای انتخاب حاضرین
-    safeFetchGovernanceJson('committee-members.json', DEFAULT_COMMITTEE_MEMBERS)
-      .then((data) => {
-        const steering = data?.steeringCommittee || [];
-        const technical = data?.technicalWorkingGroup || [];
-        setCommitteeMembers([...steering, ...technical]);
-      })
-      .catch(() => {
-        setCommitteeMembers([
-          ...DEFAULT_COMMITTEE_MEMBERS.steeringCommittee,
-          ...DEFAULT_COMMITTEE_MEMBERS.technicalWorkingGroup,
-        ]);
-      });
+    let mounted = true;
+    const force = reloadTick > 0;
+    const nextErrors: DataErrorItem[] = [];
 
-    // بارگذاری صورت‌جلسات
-    const cached = localStorage.getItem(STORAGE_MINUTES_KEY);
-    if (cached) {
+    const loadAll = async () => {
       try {
-        const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setMinutesList(parsed);
-          setSelectedMinute(parsed[0]);
-          return;
+        const data = await fetchGovernanceJson<any>('committee-members.json', force);
+        if (mounted) {
+          const steering = Array.isArray(data?.steeringCommittee) ? data.steeringCommittee : [];
+          const technical = Array.isArray(data?.technicalWorkingGroup) ? data.technicalWorkingGroup : [];
+          setCommitteeMembers([...steering, ...technical]);
         }
-      } catch {
-        localStorage.removeItem(STORAGE_MINUTES_KEY);
+      } catch (err) {
+        if (mounted) {
+          setCommitteeMembers([]);
+          const fp = getGovernanceFilePath('committee-members.json');
+          nextErrors.push({ filePath: fp, message: formatDataLoadError(fp, err) });
+        }
       }
-    }
 
-    safeFetchGovernanceJson('meeting-minutes.json', DEFAULT_MEETING_MINUTES)
-      .then((data) => {
-        const list = Array.isArray(data) && data.length > 0 ? data : DEFAULT_MEETING_MINUTES;
-        setMinutesList(list);
-        setSelectedMinute(list[0]);
-      })
-      .catch(() => {
-        setMinutesList(DEFAULT_MEETING_MINUTES);
-        setSelectedMinute(DEFAULT_MEETING_MINUTES[0]);
-      });
-  }, []);
+      const cached = !force ? localStorage.getItem(STORAGE_MINUTES_KEY) : null;
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (mounted) {
+              setMinutesList(parsed);
+              setSelectedMinute(parsed[0]);
+              setLoadErrors(nextErrors);
+            }
+            return;
+          }
+        } catch {
+          localStorage.removeItem(STORAGE_MINUTES_KEY);
+        }
+      }
+
+      try {
+        const data = await fetchGovernanceJson<any[]>('meeting-minutes.json', force);
+        if (!Array.isArray(data)) {
+          throw new Error('ساختار آرایه صورت‌جلسات نامعتبر است.');
+        }
+        if (mounted) {
+          setMinutesList(data);
+          setSelectedMinute(data[0] ?? null);
+        }
+      } catch (err) {
+        if (mounted) {
+          setMinutesList([]);
+          setSelectedMinute(null);
+          const fp = getGovernanceFilePath('meeting-minutes.json');
+          nextErrors.push({ filePath: fp, message: formatDataLoadError(fp, err) });
+        }
+      }
+
+      if (mounted) setLoadErrors(nextErrors);
+    };
+
+    void loadAll();
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   const saveMinutesToStorage = (updated: any[]) => {
     setMinutesList(updated);
@@ -272,6 +295,13 @@ export const MeetingMinutesView: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn" dir="rtl">
+      {loadErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در بارگذاری فایل‌های صورت‌جلسات یا اعضا"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       {/* سربرگ و اکشن دکمه فرم جدید */}
       <div className="enms-card p-5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">

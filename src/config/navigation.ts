@@ -20,7 +20,7 @@ export const NAVIGATION_CONFIG: {
   sidebarLogoSubtitle?: string;
   mainTabs: MainTabConfig[];
 } = {
-  systemTitle: 'سامانه جامع پایش و مدیریت انرژی',
+  systemTitle: 'OptiGrid EnMS | سامانه یکپارچه پایش انرژی و عملیات',
   systemSubtitle: 'کارخانه سیمان کیاسر (ISO 50001:2018)',
   standardBadge: 'ISO 50001:2018 EnMS',
   sidebarLogoTitle: 'سیمان کیاسر',
@@ -80,8 +80,7 @@ export const NAVIGATION_CONFIG: {
         { id: 'cusum', title: 'پایش انحرافات و CUSUM', iconName: 'TrendingDown' },
         { id: 'enpis', title: 'شاخص‌های عملکرد انرژی (EnPIs)', iconName: 'Gauge' },
         { id: 'electrical', title: 'تفکیک مصارف برق دپارتمان‌ها', iconName: 'Zap' },
-        { id: 'operations', title: 'بهره‌برداری و توقفات اضطراری', iconName: 'Factory' },
-        { id: 'inventory', title: 'سیلوها و تحویل سیمان', iconName: 'Database' },
+        { id: 'deviations-events', title: 'دفتر ثبت انحرافات و رویدادها', iconName: 'ShieldAlert' },
         { id: 'baseline', title: 'خطوط مبنا و تحلیل رگرسیون', iconName: 'GitCommit' },
       ],
     },
@@ -110,6 +109,18 @@ export const NAVIGATION_CONFIG: {
       title: 'اسناد ابری و Google Drive',
       shortTitle: 'Google Drive',
       iconName: 'HardDrive',
+    },
+    {
+      id: '08-data-hub-archive',
+      title: 'مرکز ورود داده و آرشیو (Data Hub & Archive)',
+      shortTitle: 'مرکز داده و آرشیو',
+      iconName: 'Database',
+    },
+    {
+      id: '09-help-guide',
+      title: 'راهنمای کاربری و دستورالعمل‌ها',
+      shortTitle: 'راهنمای کاربری',
+      iconName: 'HelpCircle',
     },
   ],
 };

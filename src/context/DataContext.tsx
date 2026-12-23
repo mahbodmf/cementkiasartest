@@ -6,25 +6,18 @@ import {
   EnergyPerformanceEnPI,
 } from '../types';
 import { toPersianDigits } from '../utils/persianUtils';
-import { safeFetchPublicJson } from '../services/configService';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+  clearPublicJsonCache,
+} from '../services/dataManifest';
 
-// ساختار پیش‌فرض ایمن برای هر دیتاست در صورت عدم دسترسی موقت به شبکه
-const EMPTY_DATASET_FALLBACK: Record<DatasetId, any> = {
-  'enpi-performance': [],
-  'electrical-energy': [],
-  'production-operations': [],
-  'dispatch-sales': [],
-  'inventory-silos': [],
-  'organization-context': {
-    scopeBoundary: null,
-    swotIssues: [],
-    interestedParties: [],
-  },
-  'seu-registry': {
-    seuRegistry: [],
-    actionPlans: [],
-  },
-};
+export interface DataContextErrorItem {
+  id: string;
+  filePath: string;
+  message: string;
+}
 
 const CORE_PRELOAD_DATASETS: DatasetId[] = [
   'enpi-performance',
@@ -47,9 +40,13 @@ const ALL_DATASET_IDS: DatasetId[] = [
 interface DataContextType {
   schemaRegistry: SchemaRegistry | null;
   loadingRegistry: boolean;
-  loadDataset: (id: DatasetId) => Promise<any>;
+  registryError: string | null;
+  errors: Partial<Record<DatasetId, string>>;
+  dataErrors: DataContextErrorItem[];
+  loadDataset: (id: DatasetId, forceRefresh?: boolean) => Promise<any>;
   loadMultipleDatasets: (ids: DatasetId[]) => Promise<void>;
   getDataset: <T = any>(id: DatasetId) => T | null;
+  getDatasetError: (id: DatasetId) => string | null;
   getFilteredData: <T = any>(id: DatasetId) => T[];
   isDatasetLoading: (id: DatasetId) => boolean;
   filters: FilterState;
@@ -62,32 +59,12 @@ interface DataContextType {
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
-function readCachedDataset<T>(id: DatasetId): T | undefined {
-  if (typeof window === 'undefined') return undefined;
-  try {
-    const raw = localStorage.getItem(`enms_dataset_${id}`);
-    if (raw) return JSON.parse(raw) as T;
-  } catch {
-    // ignore storage parse error
-  }
-  return undefined;
-}
-
 export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [schemaRegistry, setSchemaRegistry] = useState<SchemaRegistry | null>(null);
-  const [loadingRegistry, setLoadingRegistry] = useState(false);
-
-  // حافظه نهان داده‌ها با بازیابی فوری از کش محلی (بدون باندل تکراری فایل‌های JSON در src)
-  const [cache, setCache] = useState<Partial<Record<DatasetId, any>>>(() => {
-    const initial: Partial<Record<DatasetId, any>> = {};
-    for (const id of ALL_DATASET_IDS) {
-      const cached = readCachedDataset(id);
-      if (cached !== undefined) {
-        initial[id] = cached;
-      }
-    }
-    return initial;
-  });
+  const [loadingRegistry, setLoadingRegistry] = useState(true);
+  const [registryError, setRegistryError] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Partial<Record<DatasetId, string>>>({});
+  const [cache, setCache] = useState<Partial<Record<DatasetId, any>>>({});
 
   const cacheRef = useRef(cache);
   cacheRef.current = cache;
@@ -100,100 +77,132 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loadingStates, setLoadingStates] = useState<Partial<Record<DatasetId, boolean>>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  // متد بارگذاری ماژولار و برخط هر دیتاست از مسیر استاندارد public/data/ بر اساس schema-registry.json
+  const resolveDatasetPath = useCallback((id: DatasetId, registry?: SchemaRegistry | null): string => {
+    const activeRegistry = registry ?? schemaRegistryRef.current;
+    return activeRegistry?.datasets?.[id]?.filePath || DATA_MANIFEST.coreDatasets[id];
+  }, []);
+
+  // بارگذاری سخت‌گیرانه هر دیتاست از مسیر استاندارد public/data/ بر اساس مانیفست و schema-registry.json
   const loadDataset = useCallback(
     async (id: DatasetId, forceRefresh = false): Promise<any> => {
       if (!forceRefresh && fetchedFromServerRef.current.has(id) && cacheRef.current[id] !== undefined) {
         return cacheRef.current[id];
       }
 
+      const filePath = resolveDatasetPath(id);
       setLoadingStates((prev) => ({ ...prev, [id]: true }));
       try {
-        const activeRegistry = schemaRegistryRef.current;
-        const filePath = activeRegistry?.datasets?.[id]?.filePath || `/data/${id}.json`;
-        const fallback = cacheRef.current[id] ?? EMPTY_DATASET_FALLBACK[id];
-        const data = await safeFetchPublicJson<any>(filePath, fallback, {
-          storageKey: `enms_dataset_${id}`,
-          forceRefresh,
-        });
+        const data = await fetchPublicJson<any>(filePath, { forceRefresh });
         fetchedFromServerRef.current.add(id);
         setCache((prev) => ({ ...prev, [id]: data }));
+        setErrors((prev) => {
+          if (!prev[id]) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
         return data;
+      } catch (err) {
+        const msg = formatDataLoadError(filePath, err);
+        setErrors((prev) => ({ ...prev, [id]: msg }));
+        setCache((prev) => {
+          if (!(id in prev)) return prev;
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        fetchedFromServerRef.current.delete(id);
+        return null;
       } finally {
         setLoadingStates((prev) => ({ ...prev, [id]: false }));
       }
     },
-    []
+    [resolveDatasetPath]
   );
 
   // بارگذاری رجیستری مرکزی اسکیماها و پیش‌بارگذاری دیتاست‌های پایه از public/data/
-  useEffect(() => {
-    let isMounted = true;
-    const bootstrapData = async () => {
+  const bootstrapData = useCallback(
+    async (forceRefresh = false) => {
       setLoadingRegistry(true);
+      setRegistryError(null);
+      let loadedRegistry: SchemaRegistry | null = null;
+
       try {
-        const registry = await safeFetchPublicJson<SchemaRegistry | null>(
-          '/data/schema-registry.json',
-          null,
-          { storageKey: 'enms_schema_registry_v1' }
-        );
-        if (isMounted && registry) {
-          schemaRegistryRef.current = registry;
-          setSchemaRegistry(registry);
-        }
-
-        const results = await Promise.all(
-          CORE_PRELOAD_DATASETS.map(async (id) => {
-            const filePath = registry?.datasets?.[id]?.filePath || `/data/${id}.json`;
-            const fallback = cacheRef.current[id] ?? EMPTY_DATASET_FALLBACK[id];
-            const data = await safeFetchPublicJson<any>(filePath, fallback, {
-              storageKey: `enms_dataset_${id}`,
-            });
-            fetchedFromServerRef.current.add(id);
-            return [id, data] as const;
-          })
-        );
-
-        if (isMounted) {
-          setCache((prev) => {
-            const next = { ...prev };
-            for (const [id, data] of results) {
-              next[id] = data;
-            }
-            return next;
-          });
-        }
-      } finally {
-        if (isMounted) setLoadingRegistry(false);
+        loadedRegistry = await fetchPublicJson<SchemaRegistry>(DATA_MANIFEST.schemaRegistry, {
+          forceRefresh,
+          validate: (d) => Boolean(d && typeof d === 'object' && 'datasets' in (d as object)),
+        });
+        schemaRegistryRef.current = loadedRegistry;
+        setSchemaRegistry(loadedRegistry);
+      } catch (err) {
+        setSchemaRegistry(null);
+        setRegistryError(formatDataLoadError(DATA_MANIFEST.schemaRegistry, err));
       }
-    };
 
-    bootstrapData();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
+      const nextCache: Partial<Record<DatasetId, any>> = {};
+      const nextErrors: Partial<Record<DatasetId, string>> = {};
 
-  // محاسبه بازه اولیه تاریخ بر اساس enpi-performance
+      await Promise.all(
+        CORE_PRELOAD_DATASETS.map(async (id) => {
+          const filePath = resolveDatasetPath(id, loadedRegistry);
+          try {
+            const data = await fetchPublicJson<any>(filePath, { forceRefresh });
+            nextCache[id] = data;
+            fetchedFromServerRef.current.add(id);
+          } catch (err) {
+            nextErrors[id] = formatDataLoadError(filePath, err);
+            fetchedFromServerRef.current.delete(id);
+          }
+        })
+      );
+
+      setCache((prev) => {
+        const merged = { ...prev };
+        for (const id of CORE_PRELOAD_DATASETS) {
+          if (id in nextCache) {
+            merged[id] = nextCache[id];
+          } else {
+            delete merged[id];
+          }
+        }
+        return merged;
+      });
+      setErrors((prev) => {
+        const merged = { ...prev };
+        for (const id of CORE_PRELOAD_DATASETS) {
+          if (nextErrors[id]) merged[id] = nextErrors[id];
+          else delete merged[id];
+        }
+        return merged;
+      });
+      setLoadingRegistry(false);
+    },
+    [resolveDatasetPath]
+  );
+
+  useEffect(() => {
+    void bootstrapData(false);
+  }, [bootstrapData]);
+
+  // محاسبه بازه اولیه تاریخ بر اساس enpi-performance واقعی
   const defaultDates = useMemo(() => {
-    const defaultEnpi = (cache['enpi-performance'] || []) as EnergyPerformanceEnPI[];
+    const defaultEnpi = cache['enpi-performance'] as EnergyPerformanceEnPI[] | undefined;
     if (Array.isArray(defaultEnpi) && defaultEnpi.length > 0) {
-      const allDates = defaultEnpi.map((d) => d.Date);
+      const allDates = defaultEnpi.map((d) => d.Date).filter(Boolean);
       return {
-        start: allDates[Math.max(0, allDates.length - 30)] || '1405/05/29',
-        end: allDates[allDates.length - 1] || '1405/06/29',
+        start: allDates[0] || '',
+        end: allDates[allDates.length - 1] || '',
         all: allDates,
       };
     }
-    return { start: '1405/05/29', end: '1405/06/29', all: [] as string[] };
+    return { start: '', end: '', all: [] as string[] };
   }, [cache]);
 
   const [filters, setFiltersState] = useState<FilterState>({
-    startDate: defaultDates.start,
-    endDate: defaultDates.end,
+    startDate: '',
+    endDate: '',
     selectedYear: 'All',
     selectedMonth: 'All',
-    quickRange: '30d',
   });
 
   const hasSyncedInitialDates = useRef(false);
@@ -208,7 +217,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [defaultDates]);
 
-  // بارگذاری چند دیتاست به صورت همزمان
   const loadMultipleDatasets = useCallback(
     async (ids: DatasetId[]): Promise<void> => {
       await Promise.all(ids.map((id) => loadDataset(id)));
@@ -216,15 +224,21 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [loadDataset]
   );
 
-  // استخراج مستقیم از حافظه نهان
+  // استخراج مستقیم از حافظه نهان (بدون هیچ fallback ساختگی)
   const getDataset = useCallback(
     <T = any,>(id: DatasetId): T | null => {
-      return (cache[id] as T) ?? (EMPTY_DATASET_FALLBACK[id] as T) ?? null;
+      return (cache[id] as T) ?? null;
     },
     [cache]
   );
 
-  // فیلتر کردن هوشمند دیتاست‌ها بر اساس dateKey یا Date
+  const getDatasetError = useCallback(
+    (id: DatasetId): string | null => {
+      return errors[id] ?? null;
+    },
+    [errors]
+  );
+
   const getFilteredData = useCallback(
     <T = any,>(id: DatasetId): T[] => {
       const data = getDataset<any[]>(id);
@@ -243,7 +257,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (filters.selectedMonth !== 'All' && String(month) !== filters.selectedMonth) {
           return false;
         }
-        if (dateKey && (dateKey < filters.startDate || dateKey > filters.endDate)) {
+        if (dateKey && filters.startDate && dateKey < filters.startDate) {
+          return false;
+        }
+        if (dateKey && filters.endDate && dateKey > filters.endDate) {
           return false;
         }
         return true;
@@ -259,51 +276,19 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [loadingStates]
   );
 
-  // اعمال تغییرات در فیلتر سراسری
-  const setFilters = useCallback(
-    (newFilters: Partial<FilterState>) => {
-      setFiltersState((prev) => {
-        const updated = { ...prev, ...newFilters };
-        const allDates = defaultDates.all;
+  const setFilters = useCallback((newFilters: Partial<FilterState>) => {
+    setFiltersState((prev) => ({ ...prev, ...newFilters }));
+  }, []);
 
-        if (newFilters.quickRange && allDates.length > 0) {
-          const defaultStart = allDates[Math.max(0, allDates.length - 30)];
-          const defaultEnd = allDates[allDates.length - 1];
-
-          if (newFilters.quickRange === '7d') {
-            updated.startDate = allDates[Math.max(0, allDates.length - 7)] || defaultStart;
-            updated.endDate = defaultEnd;
-            updated.selectedMonth = 'All';
-            updated.selectedYear = 'All';
-          } else if (newFilters.quickRange === '30d') {
-            updated.startDate = allDates[Math.max(0, allDates.length - 30)] || defaultStart;
-            updated.endDate = defaultEnd;
-            updated.selectedMonth = 'All';
-            updated.selectedYear = 'All';
-          } else if (newFilters.quickRange === 'all') {
-            updated.startDate = allDates[0] || defaultStart;
-            updated.endDate = defaultEnd;
-            updated.selectedMonth = 'All';
-            updated.selectedYear = 'All';
-          }
-        }
-
-        return updated;
-      });
-    },
-    [defaultDates]
-  );
-
-  // سال‌ها و ماه‌های موجود برای منوهای فیلتر
   const availableYears = useMemo(() => {
-    const enpi = (cache['enpi-performance'] || []) as EnergyPerformanceEnPI[];
+    const enpi = cache['enpi-performance'] as EnergyPerformanceEnPI[] | undefined;
     if (!Array.isArray(enpi)) return [];
     const years = Array.from(new Set(enpi.map((d) => d.Year)));
     return years.sort((a, b) => b - a);
   }, [cache]);
 
   const availableMonths = useMemo(() => {
-    const enpi = (cache['enpi-performance'] || []) as EnergyPerformanceEnPI[];
+    const enpi = cache['enpi-performance'] as EnergyPerformanceEnPI[] | undefined;
     if (!Array.isArray(enpi)) return [];
     const map = new Map<number, string>();
     enpi.forEach((d) => {
@@ -319,26 +304,54 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }));
   }, [cache]);
 
-  // رفرش کردن کل داده‌ها از public/data/
-  const refreshData = async () => {
+  const dataErrors = useMemo<DataContextErrorItem[]>(() => {
+    const list: DataContextErrorItem[] = [];
+    if (registryError) {
+      list.push({
+        id: 'schema-registry',
+        filePath: DATA_MANIFEST.schemaRegistry,
+        message: registryError,
+      });
+    }
+    for (const id of ALL_DATASET_IDS) {
+      if (errors[id]) {
+        list.push({
+          id,
+          filePath: resolveDatasetPath(id),
+          message: errors[id]!,
+        });
+      }
+    }
+    return list;
+  }, [registryError, errors, resolveDatasetPath]);
+
+  const refreshData = useCallback(async () => {
     setIsRefreshing(true);
+    clearPublicJsonCache();
     try {
+      await bootstrapData(true);
       await Promise.all(
-        ALL_DATASET_IDS.map((key) => loadDataset(key, true))
+        ALL_DATASET_IDS.filter((id) => !CORE_PRELOAD_DATASETS.includes(id)).map((key) =>
+          loadDataset(key, true)
+        )
       );
     } finally {
-      setTimeout(() => setIsRefreshing(false), 400);
+      setTimeout(() => setIsRefreshing(false), 300);
     }
-  };
+  }, [bootstrapData, loadDataset]);
 
   return (
     <DataContext.Provider
       value={{
         schemaRegistry,
         loadingRegistry,
+        registryError,
+        errors,
+        dataErrors,
         loadDataset,
         loadMultipleDatasets,
         getDataset,
+        getDatasetError,
         getFilteredData,
         isDatasetLoading,
         filters,

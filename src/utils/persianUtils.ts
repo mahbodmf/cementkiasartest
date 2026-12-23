@@ -1,3 +1,5 @@
+import { JALALI_MONTH_NAMES } from '../services/calendar';
+
 export const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
 export function toPersianDigits(val?: number | string | null): string {
@@ -12,20 +14,7 @@ export function formatPersianNumber(val: number, decimals: number = 0): string {
   return toPersianDigits(parts.join('٫'));
 }
 
-export const PERSIAN_MONTH_NAMES = [
-  'فروردین',
-  'اردیبهشت',
-  'خرداد',
-  'تیر',
-  'مرداد',
-  'شهریور',
-  'مهر',
-  'آبان',
-  'آذر',
-  'دی',
-  'بهمن',
-  'اسفند',
-];
+export const PERSIAN_MONTH_NAMES: readonly string[] = JALALI_MONTH_NAMES;
 
 export const PERSIAN_WEEKDAYS = [
   'یکشنبه',

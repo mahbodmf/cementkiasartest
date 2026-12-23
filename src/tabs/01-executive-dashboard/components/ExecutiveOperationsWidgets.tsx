@@ -1,6 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { Gauge, Flame, Truck, Activity, TrendingUp, AlertTriangle } from 'lucide-react';
 import { toPersianDigits, formatPersianNumber } from '../../../utils/persianUtils';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../../components/common/DataErrorBanner';
 
 export interface ExecutiveOperationsWidgetsProps {
   periodKey?: string;
@@ -17,24 +23,55 @@ export const ExecutiveOperationsWidgets: React.FC<ExecutiveOperationsWidgetsProp
     totalDispatch: 0,
   });
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   useEffect(() => {
+    let mounted = true;
+    const force = reloadTick > 0;
+
     const calculateMetrics = async () => {
       setIsLoading(true);
+      const nextErrors: DataErrorItem[] = [];
       try {
         const fetchOrGet = async (storageKey: string, primaryPath: string) => {
-          const cached = localStorage.getItem(storageKey);
-          if (cached) return JSON.parse(cached);
-          const res = await fetch(primaryPath).catch(() => null);
-          if (res && res.ok) return await res.json();
-          return {};
+          if (!force) {
+            const cached = localStorage.getItem(storageKey);
+            if (cached) {
+              try {
+                return JSON.parse(cached);
+              } catch {
+                localStorage.removeItem(storageKey);
+              }
+            }
+          }
+          try {
+            const data = await fetchPublicJson<Record<string, any>>(primaryPath, {
+              forceRefresh: force,
+            });
+            try {
+              localStorage.setItem(storageKey, JSON.stringify(data));
+            } catch {
+              // ignore quota
+            }
+            return data;
+          } catch (err) {
+            nextErrors.push({
+              filePath: primaryPath,
+              message: formatDataLoadError(primaryPath, err),
+            });
+            return {};
+          }
         };
 
         const [prodLogs, stopsLogs, dispLogs] = await Promise.all([
-          fetchOrGet('cement_production_logs', '/data/02-5-operations/daily-production-report.json'),
-          fetchOrGet('cement_stops_logs', '/data/02-5-operations/department-stops-log.json'),
-          fetchOrGet('cement_dispatch_logs', '/data/02-5-operations/cement-dispatch-log.json'),
+          fetchOrGet('cement_production_logs', DATA_MANIFEST.operationsLogs.productionReport),
+          fetchOrGet('cement_stops_logs', DATA_MANIFEST.operationsLogs.departmentStops),
+          fetchOrGet('cement_dispatch_logs', DATA_MANIFEST.operationsLogs.cementDispatch),
         ]);
+
+        if (!mounted) return;
+        setLoadErrors(nextErrors);
 
         const availableKeys = Object.keys(prodLogs).sort();
         const activeKey = periodKey && prodLogs[periodKey] ? periodKey : availableKeys[availableKeys.length - 1];
@@ -120,11 +157,21 @@ export const ExecutiveOperationsWidgets: React.FC<ExecutiveOperationsWidgetsProp
       }
     };
 
-    calculateMetrics();
-  }, [periodKey]);
+    void calculateMetrics();
+    return () => {
+      mounted = false;
+    };
+  }, [periodKey, reloadTick]);
 
   return (
     <div className="w-full flex flex-col gap-3 my-4" dir="rtl">
+      {loadErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در بارگذاری داده‌های شاخص‌های تقاطعی عملیات"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       <div className="flex items-center justify-between px-1">
         <h3 className="text-xs font-bold text-[var(--color-text-primary)] flex items-center gap-2">
           <Activity className="w-4 h-4 text-[var(--color-primary)]" />

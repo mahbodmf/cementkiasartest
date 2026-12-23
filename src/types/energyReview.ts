@@ -115,6 +115,15 @@ export interface RelevantVariableItem {
   impactOnEnPI: string;
   correlationLevel: 'بسیار قوی' | 'قوی' | 'متوسط' | 'ضعیف' | string;
   monitoringMethod: string;
+  variableNature?: 'dynamic' | 'static';
+  rawCategory?: string;
+  level?: string;
+  affectedSeuTag?: string;
+  affectedSeuName?: string;
+  hasOnlineMeter?: boolean;
+  isControllable?: boolean;
+  sensitivityFactor?: string;
+  calibrationIntervalMonths?: number;
 }
 
 export interface EnergyReviewAdvancedData {

@@ -29,8 +29,19 @@ import {
   History,
 } from 'lucide-react';
 import { useTheme } from '../../../../context/ThemeContext';
+import { useAppSettings } from '../../../../context/AppSettingsContext';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
-import { safeFetchPublicJson } from '../../../../services/configService';
+import { fetchPublicJson, formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
+import { PeriodSelector } from '../../../../components/common/PeriodSelector';
+import {
+  JalaliSeasonId,
+  PeriodDataCoverage,
+  formatSeasonLabel,
+  formatYearlyLabel,
+  getSeasonForMonth,
+  parsePeriodKey,
+} from '../../../../services/calendar';
 import {
   useEnpiConfig,
   applyRevisionToEnpiConfig,
@@ -98,11 +109,13 @@ function formatSignedInt(val: number | null): string {
 
 export const EnpiDashboardView: React.FC = () => {
   const { isDark } = useTheme();
+  const { settings } = useAppSettings();
   const {
     config,
     activeRevision,
     revisions,
     isCustomized: isTargetsCustomized,
+    configError,
     createRevision,
     importArchiveJson,
     resetToDefaultFile,
@@ -132,52 +145,79 @@ export const EnpiDashboardView: React.FC = () => {
   const [simActualThermal, setSimActualThermal] = useState<number>(4100000);
   const [simInitialized, setSimInitialized] = useState<boolean>(false);
 
-  // بارگذاری لاگ‌های استاندارد تولید و انرژی بر اساس مسیرهای پیکربندی مرکزی
+  const [reloadTick, setReloadTick] = useState<number>(0);
+
+  // بارگذاری سخت‌گیرانه لاگ‌های استاندارد تولید و انرژی بر اساس مسیرهای پیکربندی مرکزی
   useEffect(() => {
     let mounted = true;
+    const force = reloadTick > 0;
 
     const loadAll = async () => {
       setIsLoading(true);
       setLoadError(null);
       try {
         const cfg = config;
+        const errors: string[] = [];
 
-        // بررسی حافظه کش محلی و سپس واکشی از مسیر استاندارد
         let loadedProd: Record<string, any> = {};
-        const cachedProd = localStorage.getItem('cement_production_logs');
-        if (cachedProd) {
-          try {
-            loadedProd = JSON.parse(cachedProd);
-          } catch {
-            loadedProd = {};
+        if (!force) {
+          const cachedProd = localStorage.getItem('cement_production_logs');
+          if (cachedProd) {
+            try {
+              loadedProd = JSON.parse(cachedProd);
+            } catch {
+              localStorage.removeItem('cement_production_logs');
+            }
           }
         }
         if (!loadedProd || Object.keys(loadedProd).length === 0) {
-          loadedProd = await safeFetchPublicJson<Record<string, any>>(
-            cfg.dataSources.productionReportPath,
-            {},
-            { storageKey: 'cement_production_logs' }
-          );
+          try {
+            loadedProd = await fetchPublicJson<Record<string, any>>(
+              cfg.dataSources.productionReportPath,
+              { forceRefresh: force }
+            );
+            try {
+              localStorage.setItem('cement_production_logs', JSON.stringify(loadedProd));
+            } catch {
+              // ignore quota
+            }
+          } catch (err) {
+            errors.push(formatDataLoadError(cfg.dataSources.productionReportPath, err));
+          }
         }
 
         let loadedEnergy: Record<string, any> = {};
-        const cachedEnergy = localStorage.getItem('cement_energy_logs');
-        if (cachedEnergy) {
-          try {
-            loadedEnergy = JSON.parse(cachedEnergy);
-          } catch {
-            loadedEnergy = {};
+        if (!force) {
+          const cachedEnergy = localStorage.getItem('cement_energy_logs');
+          if (cachedEnergy) {
+            try {
+              loadedEnergy = JSON.parse(cachedEnergy);
+            } catch {
+              localStorage.removeItem('cement_energy_logs');
+            }
           }
         }
         if (!loadedEnergy || Object.keys(loadedEnergy).length === 0) {
-          loadedEnergy = await safeFetchPublicJson<Record<string, any>>(
-            cfg.dataSources.energyConsumptionPath,
-            {},
-            { storageKey: 'cement_energy_logs' }
-          );
+          try {
+            loadedEnergy = await fetchPublicJson<Record<string, any>>(
+              cfg.dataSources.energyConsumptionPath,
+              { forceRefresh: force }
+            );
+            try {
+              localStorage.setItem('cement_energy_logs', JSON.stringify(loadedEnergy));
+            } catch {
+              // ignore quota
+            }
+          } catch (err) {
+            errors.push(formatDataLoadError(cfg.dataSources.energyConsumptionPath, err));
+          }
         }
 
         if (!mounted) return;
+
+        if (errors.length > 0) {
+          setLoadError(errors.join(' | '));
+        }
 
         setProdLogs(loadedProd);
         setEnergyLogs(loadedEnergy);
@@ -187,7 +227,6 @@ export const EnpiDashboardView: React.FC = () => {
           .sort();
 
         if (commonKeys.length > 0) {
-          // انتخاب آخرین ماه دارای تولید کامل کلینکر و سیمان جهت نمایش دقیق اولیه
           const normalMonths = commonKeys.filter((k) => {
             const t = loadedProd[k]?.totals;
             return (t?.clinkerTon || 0) > 10000 && (t?.cementTon || 0) > 10000;
@@ -197,31 +236,34 @@ export const EnpiDashboardView: React.FC = () => {
               ? normalMonths[normalMonths.length - 1]
               : commonKeys[commonKeys.length - 1];
 
-          const [yr, mo] = defaultKey.split('_');
+          const parsed = parsePeriodKey(defaultKey);
           setSelectedMonth(defaultKey);
-          setSelectedYear(yr);
-          setSelectedSeasonYear(yr);
-          const matchedSeason =
-            Object.entries(SEASONS_MAP).find(([, s]) => s.months.includes(mo))?.[0] ||
-            'spring';
-          setSelectedSeason(matchedSeason);
+          if (parsed) {
+            setSelectedYear(parsed.yearStr);
+            setSelectedSeasonYear(parsed.yearStr);
+            setSelectedSeason(getSeasonForMonth(parsed.month).id);
+          }
         }
       } catch (err) {
         if (mounted) {
-          setLoadError('خطا در بارگذاری داده‌های تولید و مصرف انرژی جهت محاسبه EnPI');
-          console.error(err);
+          setLoadError(
+            formatDataLoadError(
+              config.dataSources.productionReportPath,
+              err
+            )
+          );
         }
       } finally {
         if (mounted) setIsLoading(false);
       }
     };
 
-    loadAll();
+    void loadAll();
 
     return () => {
       mounted = false;
     };
-  }, [config.dataSources.productionReportPath, config.dataSources.energyConsumptionPath]);
+  }, [config.dataSources.productionReportPath, config.dataSources.energyConsumptionPath, reloadTick]);
 
   // کلیدهای ماهانه مشترک مرتب‌شده
   const availableMonths = useMemo(() => {
@@ -251,14 +293,14 @@ export const EnpiDashboardView: React.FC = () => {
     }
 
     if (filterMode === 'seasonal') {
-      const seasonMeta = SEASONS_MAP[selectedSeason] || SEASONS_MAP.spring;
+      const seasonMeta = SEASONS_MAP[selectedSeason as JalaliSeasonId] || SEASONS_MAP.spring;
       const keys = availableMonths.filter((k) => {
-        const [y, m] = k.split('_');
-        return y === selectedSeasonYear && seasonMeta.months.includes(m);
+        const parsed = parsePeriodKey(k);
+        return parsed && parsed.yearStr === selectedSeasonYear && seasonMeta.months.includes(parsed.monthCode);
       });
       return {
         keys,
-        label: `${seasonMeta.label} ${selectedSeasonYear}`,
+        label: formatSeasonLabel(selectedSeasonYear, selectedSeason),
       };
     }
 
@@ -266,7 +308,7 @@ export const EnpiDashboardView: React.FC = () => {
       const keys = availableMonths.filter((k) => k.startsWith(`${selectedYear}_`));
       return {
         keys,
-        label: `سال ${selectedYear}`,
+        label: formatYearlyLabel(selectedYear),
       };
     }
 
@@ -291,10 +333,17 @@ export const EnpiDashboardView: React.FC = () => {
     [config, activePeriodInfo.keys, targetEvalMode]
   );
 
-  const evaluatedConfig = useMemo(
-    () => applyRevisionToEnpiConfig(config, evaluatedRevision),
-    [config, evaluatedRevision]
-  );
+  const evaluatedConfig = useMemo(() => {
+    const base = applyRevisionToEnpiConfig(config, evaluatedRevision);
+    return {
+      ...base,
+      calorificFactors: {
+        naturalGasKcalPerNm3: settings.gasCalorificValue,
+        fuelOilKcalPerLiter: settings.mazutCalorificValue,
+      },
+      toleranceWarningPct: settings.deviationThreshold,
+    };
+  }, [config, evaluatedRevision, settings.gasCalorificValue, settings.mazutCalorificValue, settings.deviationThreshold]);
 
   // محاسبه EnPIهای دوره انتخابی
   const activeSummary = useMemo(() => {
@@ -397,12 +446,24 @@ export const EnpiDashboardView: React.FC = () => {
     );
   }
 
-  if (loadError || !activeSummary) {
+  if (configError || loadError || !activeSummary) {
+    const errors = [configError, loadError].filter(Boolean) as string[];
+    if (errors.length > 0) {
+      return (
+        <div className="space-y-3">
+          <DataErrorBanner
+            title="خطا در بارگذاری پیکربندی یا گزارش‌های پایش EnPI"
+            errors={errors}
+            onRetry={() => setReloadTick((prev) => prev + 1)}
+          />
+        </div>
+      );
+    }
     return (
       <div className="enms-card p-10 flex flex-col items-center justify-center gap-3 min-h-[280px] text-center">
         <AlertTriangle className="w-8 h-8 text-amber-500" />
         <p className="text-sm font-bold text-[var(--color-text-primary)]">
-          {loadError || 'داده‌ای برای دوره انتخابی در گزارش‌های تولید و انرژی یافت نشد.'}
+          داده‌ای برای دوره انتخابی در گزارش‌های تولید و انرژی یافت نشد.
         </p>
         {filterMode !== 'all' && availableMonths.length > 0 && (
           <button
@@ -448,86 +509,57 @@ export const EnpiDashboardView: React.FC = () => {
 
           {/* کنترل‌های انتخاب بازه زمانی */}
           <div className="flex flex-wrap items-center gap-2.5">
-            <div className="inline-flex items-center p-1 rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)]">
-              {(
-                [
-                  { id: 'monthly', label: 'ماهانه' },
-                  { id: 'seasonal', label: 'فصلی' },
-                  { id: 'yearly', label: 'سالانه' },
-                  { id: 'all', label: 'کل دوره' },
-                ] as { id: EnpiFilterMode; label: string }[]
-              ).map((mode) => (
-                <button
-                  key={mode.id}
-                  onClick={() => setFilterMode(mode.id)}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-md transition whitespace-nowrap ${
-                    filterMode === mode.id
-                      ? 'bg-[var(--color-primary)] text-white shadow-sm'
-                      : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                  }`}
-                >
-                  {mode.label}
-                </button>
-              ))}
-            </div>
-
-            {filterMode === 'monthly' && (
-              <div className="flex items-center gap-1.5">
-                <Calendar className="w-4 h-4 text-[var(--color-text-muted)]" />
-                <select
-                  value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-primary)]"
-                >
-                  {availableMonths.map((k) => (
-                    <option key={k} value={k}>
-                      {toPersianDigits(formatPeriodLabel(k, prodLogs[k], energyLogs[k]))}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {filterMode === 'seasonal' && (
-              <div className="flex items-center gap-2">
-                <select
-                  value={selectedSeasonYear}
-                  onChange={(e) => setSelectedSeasonYear(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] text-[var(--color-text-primary)]"
-                >
-                  {availableYears.map((y) => (
-                    <option key={y} value={y}>
-                      سال {toPersianDigits(y)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={selectedSeason}
-                  onChange={(e) => setSelectedSeason(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] text-[var(--color-text-primary)]"
-                >
-                  {Object.entries(SEASONS_MAP).map(([id, s]) => (
-                    <option key={id} value={id}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {filterMode === 'yearly' && (
-              <select
-                value={selectedYear}
-                onChange={(e) => setSelectedYear(e.target.value)}
-                className="px-3 py-1.5 text-xs font-semibold rounded-lg bg-[var(--color-bg-app)] border border-[var(--color-border)] text-[var(--color-text-primary)]"
-              >
-                {availableYears.map((y) => (
-                  <option key={y} value={y}>
-                    سال {toPersianDigits(y)}
-                  </option>
-                ))}
-              </select>
-            )}
+            <PeriodSelector
+              mode={filterMode}
+              value={selectedMonth}
+              seasonYear={selectedSeasonYear}
+              season={selectedSeason}
+              year={selectedYear}
+              availableKeys={availableMonths}
+              availableYears={availableYears}
+              periodCoverage={availableMonths.reduce<Record<string, PeriodDataCoverage>>((acc, k) => {
+                const days = Array.isArray(prodLogs[k]?.days) ? prodLogs[k].days.length : 0;
+                acc[k] = { recordCount: days, hasData: true };
+                return acc;
+              }, {})}
+              monthNameOverrides={availableMonths.reduce<Record<string, string>>((acc, k) => {
+                const name = prodLogs[k]?.monthName || energyLogs[k]?.monthName;
+                if (typeof name === 'string' && name.trim()) acc[k] = name.trim();
+                return acc;
+              }, {})}
+              showModeToggle
+              showAllOption
+              showStepButtons
+              onSelectMonthly={(key) => {
+                setSelectedMonth(key);
+                setFilterMode('monthly');
+                const parsed = parsePeriodKey(key);
+                if (parsed) {
+                  setSelectedSeasonYear(parsed.yearStr);
+                  setSelectedYear(parsed.yearStr);
+                  setSelectedSeason(getSeasonForMonth(parsed.month).id);
+                }
+              }}
+              onSelectSeasonal={(yr, seasonId) => {
+                setSelectedSeasonYear(yr);
+                setSelectedSeason(String(seasonId));
+                setSelectedYear(yr);
+                setFilterMode('seasonal');
+              }}
+              onSelectYearly={(yr) => {
+                setSelectedYear(yr);
+                setSelectedSeasonYear(yr);
+                setFilterMode('yearly');
+              }}
+              onSelectAll={() => setFilterMode('all')}
+              onJumpToLatest={() => {
+                const latest = availableMonths[availableMonths.length - 1];
+                if (latest) {
+                  setSelectedMonth(latest);
+                  setFilterMode('monthly');
+                }
+              }}
+            />
 
             {/* انتخابگر مبنای هدف: تاریخی همان دوره یا نسخه فعال فعلی */}
             <div
@@ -833,7 +865,7 @@ export const EnpiDashboardView: React.FC = () => {
             </p>
           </div>
           <span className="text-xs font-mono text-[var(--color-text-muted)] tabular-nums">
-            آستانه هشدار مجاز: +{toPersianDigits(config.toleranceWarningPct)}٪
+            آستانه هشدار مجاز: +{toPersianDigits(settings.deviationThreshold)}٪
           </span>
         </div>
 

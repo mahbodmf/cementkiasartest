@@ -18,19 +18,19 @@ import {
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
 import {
-  safeFetchGovernanceJson,
-  DEFAULT_COMMITTEE_CHARTER,
-  DEFAULT_COMMITTEE_MEMBERS,
+  fetchGovernanceJson,
+  getGovernanceFilePath,
 } from '../../utils/committeeDataService';
+import { formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../../../components/common/DataErrorBanner';
 
 const STORAGE_KEY = 'enms_kiasar_committee_charter_data';
 
 export const CommitteeCharterView: React.FC = () => {
-  const [charterData, setCharterData] = useState<any>(DEFAULT_COMMITTEE_CHARTER);
-  const [committeeMembers, setCommitteeMembers] = useState<any[]>([
-    ...DEFAULT_COMMITTEE_MEMBERS.steeringCommittee,
-    ...DEFAULT_COMMITTEE_MEMBERS.technicalWorkingGroup,
-  ]);
+  const [charterData, setCharterData] = useState<any>(null);
+  const [committeeMembers, setCommitteeMembers] = useState<any[]>([]);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [activeTier, setActiveTier] = useState<number>(1);
   const [isEditing, setIsEditing] = useState<boolean>(false);
 
@@ -40,56 +40,78 @@ export const CommitteeCharterView: React.FC = () => {
   const [newInputItem, setNewInputItem] = useState<string>('');
   const [newOutputItem, setNewOutputItem] = useState<string>('');
 
-  // ۱. بارگذاری همزمان داده‌های نظام‌نامه و اعضای کمیته
+  // ۱. بارگذاری همزمان داده‌های نظام‌نامه و اعضای کمیته از مانیفست
   useEffect(() => {
-    // بارگذاری لیست اعضا جهت منوهای کشویی
-    safeFetchGovernanceJson('committee-members.json', DEFAULT_COMMITTEE_MEMBERS)
-      .then((data) => {
-        const steering = data?.steeringCommittee || [];
-        const technical = data?.technicalWorkingGroup || [];
-        setCommitteeMembers([...steering, ...technical]);
-      })
-      .catch(() => {
-        setCommitteeMembers([
-          ...DEFAULT_COMMITTEE_MEMBERS.steeringCommittee,
-          ...DEFAULT_COMMITTEE_MEMBERS.technicalWorkingGroup,
-        ]);
-      });
+    let mounted = true;
+    const force = reloadTick > 0;
+    const nextErrors: DataErrorItem[] = [];
 
-    // بارگذاری داده‌های نظام‌نامه (ابتدا از کش محلی، سپس از فایل JSON)
-    const cached = localStorage.getItem(STORAGE_KEY);
-    if (cached) {
+    const loadAll = async () => {
       try {
-        setCharterData(JSON.parse(cached));
-        return;
-      } catch {
-        localStorage.removeItem(STORAGE_KEY);
+        const data = await fetchGovernanceJson<any>('committee-members.json', force);
+        if (mounted) {
+          const steering = Array.isArray(data?.steeringCommittee) ? data.steeringCommittee : [];
+          const technical = Array.isArray(data?.technicalWorkingGroup) ? data.technicalWorkingGroup : [];
+          setCommitteeMembers([...steering, ...technical]);
+        }
+      } catch (err) {
+        if (mounted) {
+          setCommitteeMembers([]);
+          const fp = getGovernanceFilePath('committee-members.json');
+          nextErrors.push({ filePath: fp, message: formatDataLoadError(fp, err) });
+        }
       }
-    }
 
-    safeFetchGovernanceJson('committee-charter.json', DEFAULT_COMMITTEE_CHARTER)
-      .then((data) => setCharterData(data || DEFAULT_COMMITTEE_CHARTER))
-      .catch(() => setCharterData(DEFAULT_COMMITTEE_CHARTER));
-  }, []);
+      const cached = !force ? localStorage.getItem(STORAGE_KEY) : null;
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (mounted) {
+            setCharterData(parsed);
+            setLoadErrors(nextErrors);
+          }
+          return;
+        } catch {
+          localStorage.removeItem(STORAGE_KEY);
+        }
+      }
+
+      try {
+        const data = await fetchGovernanceJson<any>('committee-charter.json', force);
+        if (mounted) setCharterData(data);
+      } catch (err) {
+        if (mounted) {
+          setCharterData(null);
+          const fp = getGovernanceFilePath('committee-charter.json');
+          nextErrors.push({ filePath: fp, message: formatDataLoadError(fp, err) });
+        }
+      }
+
+      if (mounted) setLoadErrors(nextErrors);
+    };
+
+    void loadAll();
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   const handleSave = () => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(charterData));
       setIsEditing(false);
-      alert('تمامی تغییرات نظام‌نامه با موفقیت ذخیره شد.');
     } catch {
-      alert('خطا در ذخیره‌سازی داده‌ها.');
+      setLoadErrors([
+        { message: 'خطا در ذخیره‌سازی تغییرات نظام‌نامه در حافظه مرورگر.' },
+      ]);
     }
   };
 
   const handleResetToDefault = () => {
     if (!window.confirm('آیا از بازنشانی نظام‌نامه به مقادیر اولیه فایل JSON اطمینان دارید؟')) return;
     localStorage.removeItem(STORAGE_KEY);
-    safeFetchGovernanceJson('committee-charter.json', DEFAULT_COMMITTEE_CHARTER)
-      .then((data) => {
-        setCharterData(data || DEFAULT_COMMITTEE_CHARTER);
-        setIsEditing(false);
-      });
+    setReloadTick((prev) => prev + 1);
+    setIsEditing(false);
   };
 
   const handleFieldChange = (field: string, val: string) => {
@@ -209,6 +231,15 @@ export const CommitteeCharterView: React.FC = () => {
   };
 
   if (!charterData) {
+    if (loadErrors.length > 0) {
+      return (
+        <DataErrorBanner
+          title="خطا در بارگذاری نظام‌نامه کمیته انرژی"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      );
+    }
     return (
       <div className="enms-card p-8 text-center text-[var(--color-text-muted)]">
         در حال بارگذاری نظام‌نامه کمیته انرژی...
@@ -220,6 +251,13 @@ export const CommitteeCharterView: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn" dir="rtl">
+      {loadErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در بارگذاری برخی از فایل‌های کمیته انرژی"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       {/* ۱. سربرگ اصلی سند با قابلیت ویرایش نام مصوب، دبیر و تاریخ */}
       <div className="enms-card p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[var(--color-border)]">

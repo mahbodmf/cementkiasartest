@@ -24,22 +24,41 @@ import {
 } from 'lucide-react';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import {
-  safeFetchGovernanceJson,
-  DEFAULT_ACTION_ITEMS,
+  fetchGovernanceJson,
+  getGovernanceFilePath,
 } from '../../utils/committeeDataService';
+import { formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 export const ActionTrackerView: React.FC = () => {
-  const [actions, setActions] = useState<any[]>(DEFAULT_ACTION_ITEMS);
+  const [actions, setActions] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [priorityFilter, setPriorityFilter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedActionId, setExpandedActionId] = useState<string | null>(null);
 
   useEffect(() => {
-    safeFetchGovernanceJson('action-items.json', DEFAULT_ACTION_ITEMS)
-      .then((data) => setActions(Array.isArray(data) && data.length > 0 ? data : DEFAULT_ACTION_ITEMS))
-      .catch(() => setActions(DEFAULT_ACTION_ITEMS));
-  }, []);
+    let mounted = true;
+    setLoadError(null);
+    fetchGovernanceJson<any[]>('action-items.json', reloadTick > 0)
+      .then((data) => {
+        if (!Array.isArray(data)) {
+          throw new Error('ساختار آرایه مصوبات نامعتبر است.');
+        }
+        if (mounted) setActions(data);
+      })
+      .catch((err) => {
+        if (mounted) {
+          setActions([]);
+          setLoadError(formatDataLoadError(getGovernanceFilePath('action-items.json'), err));
+        }
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   // فیلتر کردن اقدامات
   const filteredActions = useMemo(() => {
@@ -89,6 +108,13 @@ export const ActionTrackerView: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn" dir="rtl">
+      {loadError && (
+        <DataErrorBanner
+          title="خطا در بارگذاری فایل مصوبات کمیته انرژی"
+          errors={loadError}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       {/* ۱. داشبورد کلان وضعیت تصمیمات کمیته انرژی (Executive Decision Ribbon) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {/* کل تصمیمات و مصوبات */}

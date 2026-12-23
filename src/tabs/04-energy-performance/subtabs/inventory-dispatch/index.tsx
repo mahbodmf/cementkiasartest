@@ -17,32 +17,46 @@ import { useData } from '../../../../context/DataContext';
 import { useTheme } from '../../../../context/ThemeContext';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import { useBaselinesConfig } from '../../../../services/configService';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 export const InventoryDispatchSubTab: React.FC = () => {
-  const { getFilteredData } = useData();
+  const { getFilteredData, getDatasetError, loadMultipleDatasets } = useData();
   const { isDark } = useTheme();
-  const baselinesConfig = useBaselinesConfig();
+  const { baselines: baselinesConfig, error: baselinesError, reload: reloadBaselines } = useBaselinesConfig();
 
   const dispatchData = getFilteredData<DispatchSales>('dispatch-sales');
   const inventoryData = getFilteredData<InventorySilos>('inventory-silos');
+  const dispatchError = getDatasetError('dispatch-sales');
+  const inventoryError = getDatasetError('inventory-silos');
 
   const latestSilo = inventoryData[inventoryData.length - 1] || {
-    Raw_Meal_Silo_Pct: 78,
-    Clinker_Main_Silo_Pct: 82,
-    Cement_Silo_1_Pct: 65,
-    Cement_Silo_2_Pct: 70,
-    Clinker_Depot_Stock_ton: 32000,
+    Raw_Meal_Silo_Pct: 0,
+    Clinker_Main_Silo_Pct: 0,
+    Cement_Silo_1_Pct: 0,
+    Cement_Silo_2_Pct: 0,
+    Clinker_Depot_Stock_ton: 0,
   };
 
   const totalDispatch = dispatchData.reduce((acc, d) => acc + d.Dispatch_Total, 0);
   const avgDailyDispatch = totalDispatch / (dispatchData.length || 1);
-  const dailyTarget = baselinesConfig.daily_dispatch_target_ton;
+  const dailyTarget = baselinesConfig?.daily_dispatch_target_ton ?? 0;
 
   const gridColor = isDark ? '#334155' : '#e2e8f0';
   const textColor = isDark ? '#94a3b8' : '#64748b';
+  const combinedErrors = [baselinesError, dispatchError, inventoryError].filter(Boolean) as string[];
 
   return (
     <div className="flex flex-col gap-6">
+      {combinedErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در دریافت داده‌های سیلوها، تحویل یا خط مبنا"
+          errors={combinedErrors}
+          onRetry={() => {
+            reloadBaselines();
+            void loadMultipleDatasets(['dispatch-sales', 'inventory-silos']);
+          }}
+        />
+      )}
       {/* موجودی سیلوهای کارخانه */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {/* سیلوی مواد خام */}

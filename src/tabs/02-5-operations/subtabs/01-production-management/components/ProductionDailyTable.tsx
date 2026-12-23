@@ -11,6 +11,7 @@ interface ProductionDailyTableProps {
   activeDept?: DepartmentFilterMode;
   onDeptChange?: (dept: DepartmentFilterMode) => void;
   onEditRow: (record: DailyProductionRecord) => void;
+  isReadOnly?: boolean;
 }
 
 const DEPT_FILTERS: { id: DepartmentFilterMode; label: string }[] = [
@@ -29,6 +30,7 @@ export const ProductionDailyTable: React.FC<ProductionDailyTableProps> = ({
   activeDept = 'all',
   onDeptChange,
   onEditRow,
+  isReadOnly = false,
 }) => {
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -347,9 +349,15 @@ export const ProductionDailyTable: React.FC<ProductionDailyTableProps> = ({
                   </td>
                   <td className="p-2.5 text-center font-sans">
                     <button
+                      type="button"
+                      disabled={isReadOnly}
                       onClick={() => onEditRow(row)}
-                      className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-bg-hover)] transition"
-                      title="ویرایش مقادیر روز"
+                      className="p-1 rounded text-[var(--color-text-muted)] hover:text-[var(--color-primary)] hover:bg-[var(--color-bg-hover)] disabled:opacity-35 disabled:cursor-not-allowed transition cursor-pointer"
+                      title={
+                        isReadOnly
+                          ? 'ویرایش در حالت قفل ممیزی یا نقش ممیز غیرفعال است'
+                          : 'ویرایش مقادیر روز'
+                      }
                     >
                       <Edit2 className="w-3.5 h-3.5" />
                     </button>

@@ -13,6 +13,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
+import { useAppSettings } from '../../../../context/AppSettingsContext';
 import {
   useEnpiConfig,
   resolveRevisionForDate,
@@ -20,6 +21,12 @@ import {
   revisionTargetsToProductionTargets,
 } from '../../../../services/enpiConfigService';
 import { TargetEvaluationMode } from '../../../04-energy-performance/subtabs/enpis/enpiCalculations';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../../../components/common/DataErrorBanner';
 import {
   DailyProductionRecord,
   PeriodProductionData,
@@ -34,13 +41,14 @@ import { ProductionDailyTable } from './components/ProductionDailyTable';
 import { ProductionEditModal } from './components/ProductionEditModal';
 import { ProductionTargetsModal } from './components/ProductionTargetsModal';
 import {
-  ProductionPeriodPicker,
-  JALALI_SEASONS,
   JALALI_MONTHS,
+  JALALI_SEASONS,
+  JALALI_SEASONS_MAP,
   PeriodDataCoverage,
-  formatPeriodKeyReadable,
+  formatPeriodKeyLabel,
   getPersianMonthNameByCode,
-} from './components/ProductionPeriodPicker';
+} from '../../../../services/calendar';
+import { PeriodSelector } from '../../../../components/common/PeriodSelector';
 
 interface ProductionManagementViewProps {
   externalPeriodKey?: string;
@@ -56,6 +64,7 @@ function getRawMonthDays(monthObj: any): any[] {
 export const ProductionManagementView: React.FC<ProductionManagementViewProps> = ({
   externalPeriodKey,
 }) => {
+  const { settings, isReadOnly } = useAppSettings();
   const {
     config: enpiConfig,
     activeRevision,
@@ -80,51 +89,73 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
   const [editingRow, setEditingRow] = useState<DailyProductionRecord | null>(null);
   const [isTargetsModalOpen, setIsTargetsModalOpen] = useState<boolean>(false);
 
-  const SEASONS_CONFIG = useMemo(() => {
-    const map: Record<string, { label: string; months: string[] }> = {};
-    JALALI_SEASONS.forEach((s) => {
-      map[s.id] = { label: s.label, months: s.months };
-    });
-    return map;
-  }, []);
+  const SEASONS_CONFIG = JALALI_SEASONS_MAP;
+
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   useEffect(() => {
+    let mounted = true;
+    const force = reloadTick > 0;
+
     const fetchData = async () => {
       setIsLoading(true);
+      const nextErrors: DataErrorItem[] = [];
       try {
         // ۱. بارگذاری گزارش تولید روزانه
         let loadedProd: Record<string, any> = {};
-        const savedProd = localStorage.getItem('cement_production_logs');
-        if (savedProd) {
-          try {
-            loadedProd = JSON.parse(savedProd);
-          } catch {
-            loadedProd = {};
+        if (!force) {
+          const savedProd = localStorage.getItem('cement_production_logs');
+          if (savedProd) {
+            try {
+              loadedProd = JSON.parse(savedProd);
+            } catch {
+              localStorage.removeItem('cement_production_logs');
+            }
           }
         }
         if (!loadedProd || Object.keys(loadedProd).length === 0) {
-          const resOps = await fetch('/data/02-5-operations/daily-production-report.json').catch(
-            () => null
-          );
-          if (resOps && resOps.ok) loadedProd = await resOps.json();
+          try {
+            loadedProd = await fetchPublicJson<Record<string, any>>(
+              DATA_MANIFEST.operationsLogs.productionReport,
+              { forceRefresh: force }
+            );
+          } catch (err) {
+            nextErrors.push({
+              filePath: DATA_MANIFEST.operationsLogs.productionReport,
+              message: formatDataLoadError(DATA_MANIFEST.operationsLogs.productionReport, err),
+            });
+          }
         }
 
         // ۲. بارگذاری لاگ مصرف انرژی تفکیکی پست‌های ۱ تا ۵
         let loadedEnergy: Record<string, any> = {};
-        const savedEnergy = localStorage.getItem('cement_energy_logs');
-        if (savedEnergy) {
-          try {
-            loadedEnergy = JSON.parse(savedEnergy);
-          } catch {
-            loadedEnergy = {};
+        if (!force) {
+          const savedEnergy = localStorage.getItem('cement_energy_logs');
+          if (savedEnergy) {
+            try {
+              loadedEnergy = JSON.parse(savedEnergy);
+            } catch {
+              localStorage.removeItem('cement_energy_logs');
+            }
           }
         }
         if (!loadedEnergy || Object.keys(loadedEnergy).length === 0) {
-          const resEn = await fetch('/data/03-energy-review/energy-consumption-log.json').catch(
-            () => null
-          );
-          if (resEn && resEn.ok) loadedEnergy = await resEn.json();
+          try {
+            loadedEnergy = await fetchPublicJson<Record<string, any>>(
+              DATA_MANIFEST.operationsLogs.energyConsumption,
+              { forceRefresh: force }
+            );
+          } catch (err) {
+            nextErrors.push({
+              filePath: DATA_MANIFEST.operationsLogs.energyConsumption,
+              message: formatDataLoadError(DATA_MANIFEST.operationsLogs.energyConsumption, err),
+            });
+          }
         }
+
+        if (!mounted) return;
+        setLoadErrors(nextErrors);
 
         if (loadedEnergy && Object.keys(loadedEnergy).length > 0) {
           setEnergyData(loadedEnergy);
@@ -132,7 +163,11 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
 
         if (loadedProd && Object.keys(loadedProd).length > 0) {
           setAllData(loadedProd);
-          localStorage.setItem('cement_production_logs', JSON.stringify(loadedProd));
+          try {
+            localStorage.setItem('cement_production_logs', JSON.stringify(loadedProd));
+          } catch {
+            // ignore quota
+          }
 
           const validKeys = Object.keys(loadedProd)
             .filter((k) => getRawMonthDays(loadedProd[k]).length > 0)
@@ -148,15 +183,16 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
             setSelectedSeason(matchedSeason);
           }
         }
-      } catch (err) {
-        console.error('Error fetching dynamic production & energy data:', err);
       } finally {
-        setIsLoading(false);
+        if (mounted) setIsLoading(false);
       }
     };
 
-    fetchData();
-  }, []);
+    void fetchData();
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   // نقشه پوشش داده‌های واقعی برای هر کلید ماه (YYYY_MM)
   const periodCoverage = useMemo<Record<string, PeriodDataCoverage>>(() => {
@@ -206,7 +242,7 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
       return selectedPeriod ? [selectedPeriod] : [];
     }
     if (timeFilterMode === 'seasonal') {
-      const seasonMonths = SEASONS_CONFIG[selectedSeason]?.months || [];
+      const seasonMonths = SEASONS_CONFIG[selectedSeason as keyof typeof SEASONS_CONFIG]?.months || [];
       return selectedSeasonYear ? seasonMonths.map((m) => `${selectedSeasonYear}_${m}`) : [];
     }
     return selectedYearOnly ? JALALI_MONTHS.map((m) => `${selectedYearOnly}_${m.code}`) : [];
@@ -310,10 +346,10 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
       resolvedMonth = moStr ? parseInt(moStr, 10) : 0;
       resolvedMonthName =
         allData[selectedPeriod]?.monthName || (moStr ? getPersianMonthNameByCode(moStr) : '');
-      periodTitle = selectedPeriod ? formatPeriodKeyReadable(selectedPeriod) : 'دوره انتخابی';
+      periodTitle = selectedPeriod ? formatPeriodKeyLabel(selectedPeriod) : 'دوره انتخابی';
     } else if (timeFilterMode === 'seasonal') {
       resolvedYear = selectedSeasonYear ? parseInt(selectedSeasonYear, 10) : 0;
-      const seasonLabel = SEASONS_CONFIG[selectedSeason]?.label || 'فصل';
+      const seasonLabel = SEASONS_CONFIG[selectedSeason as keyof typeof SEASONS_CONFIG]?.label || 'فصل';
       periodTitle = `فصل ${seasonLabel} ${toPersianDigits(selectedSeasonYear || '')}`;
     } else {
       resolvedYear = selectedYearOnly ? parseInt(selectedYearOnly, 10) : 0;
@@ -415,8 +451,8 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
 
         const gas =
           raw.fuelGasM3 ??
-          (secTherm > 0 && clinker > 0
-            ? Math.round((clinker * 1000 * secTherm) / (8200 * 1000))
+          (secTherm > 0 && clinker > 0 && settings.gasCalorificValue > 0
+            ? Math.round((clinker * 1000 * secTherm) / (settings.gasCalorificValue * 1000))
             : 0);
         const kilnEff =
           raw.kilnEfficiencyPct ?? (clinker > 0 ? Math.min(99, Math.round((clinker / 2000) * 100)) : 0);
@@ -606,6 +642,7 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
     latestValidPeriod,
     SEASONS_CONFIG,
     targets,
+    settings.gasCalorificValue,
   ]);
 
   const handleExportExcel = () => {
@@ -637,6 +674,7 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
   };
 
   const handleSaveEdit = (updatedRecord: DailyProductionRecord) => {
+    if (isReadOnly) return;
     // یافتن کلید ماه مربوط به ردیف ویرایش‌شده از تاریخ جلالی یا کلید انتخابی
     let monthKey = selectedPeriod;
     if (updatedRecord.jalaliDate && updatedRecord.jalaliDate.includes('/')) {
@@ -687,6 +725,13 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
 
   return (
     <div className="flex flex-col gap-5 animate-fadeIn text-xs" dir="rtl">
+      {loadErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در بارگذاری گزارش‌های تولید یا مصرف انرژی"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       <div className="enms-card p-5">
         <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-4 pb-4 border-b border-[var(--color-border)]">
           <div className="flex items-center gap-3 min-w-0">
@@ -718,13 +763,13 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {/* انتخابگر حرفه‌ای دوره زمانی (ماهانه / فصلی / سالانه) */}
-            <ProductionPeriodPicker
+            {/* انتخابگر یکپارچه دوره زمانی (ماهانه / فصلی / سالانه) */}
+            <PeriodSelector
               mode={timeFilterMode}
-              selectedPeriod={selectedPeriod}
-              selectedSeasonYear={selectedSeasonYear}
-              selectedSeason={selectedSeason}
-              selectedYear={selectedYearOnly}
+              value={selectedPeriod}
+              seasonYear={selectedSeasonYear}
+              season={selectedSeason}
+              year={selectedYearOnly}
               availableYears={availableYears}
               periodCoverage={periodCoverage}
               latestValidPeriod={latestValidPeriod}
@@ -733,6 +778,7 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
               onSelectSeasonal={handleSelectSeasonal}
               onSelectYearly={handleSelectYearly}
               onJumpToLatest={handleJumpToLatest}
+              showStepButtons
             />
 
             {/* انتخاب حالت نمایش بخش پایین (نمای ترکیبی / نمودار / جدول) */}
@@ -859,7 +905,7 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
                 className="enms-button enms-button-secondary text-xs flex items-center gap-1.5 shrink-0 cursor-pointer whitespace-nowrap border-amber-500/40"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
-                <span>بازگشت به آخرین دوره ({formatPeriodKeyReadable(latestValidPeriod)})</span>
+                <span>بازگشت به آخرین دوره ({formatPeriodKeyLabel(latestValidPeriod)})</span>
               </button>
             )}
           </div>
@@ -900,7 +946,10 @@ export const ProductionManagementView: React.FC<ProductionManagementViewProps> =
           resolveTargetsForDate={resolveTargetsForDate}
           activeDept={activeDept}
           onDeptChange={setActiveDept}
-          onEditRow={(row) => setEditingRow(row)}
+          onEditRow={(row) => {
+            if (!isReadOnly) setEditingRow(row);
+          }}
+          isReadOnly={isReadOnly}
         />
       )}
 

@@ -17,28 +17,44 @@ import {
 import { toPersianDigits } from '../../../../utils/persianUtils';
 import { FISCAL_QUARTERS } from '../../../../utils/fiscalYearUtils';
 import {
-  safeFetchGovernanceJson,
-  DEFAULT_MEETING_MINUTES,
+  fetchGovernanceJson,
+  getGovernanceFilePath,
 } from '../../utils/committeeDataService';
+import { formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 export const CommitteeArchiveView: React.FC = () => {
-  const [archiveList, setArchiveList] = useState<any[]>(DEFAULT_MEETING_MINUTES);
+  const [archiveList, setArchiveList] = useState<any[]>([]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [selectedQuarter, setSelectedQuarter] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [previewItem, setPreviewItem] = useState<any | null>(DEFAULT_MEETING_MINUTES[0]);
+  const [previewItem, setPreviewItem] = useState<any | null>(null);
 
   useEffect(() => {
-    safeFetchGovernanceJson('meeting-minutes.json', DEFAULT_MEETING_MINUTES)
+    let mounted = true;
+    setLoadError(null);
+    fetchGovernanceJson<any[]>('meeting-minutes.json', reloadTick > 0)
       .then((data) => {
-        const list = Array.isArray(data) && data.length > 0 ? data : DEFAULT_MEETING_MINUTES;
-        setArchiveList(list);
-        if (list.length > 0) setPreviewItem(list[0]);
+        if (!Array.isArray(data)) {
+          throw new Error('ساختار آرایه آرشیو صورت‌جلسات نامعتبر است.');
+        }
+        if (mounted) {
+          setArchiveList(data);
+          setPreviewItem(data[0] ?? null);
+        }
       })
-      .catch(() => {
-        setArchiveList(DEFAULT_MEETING_MINUTES);
-        setPreviewItem(DEFAULT_MEETING_MINUTES[0]);
+      .catch((err) => {
+        if (mounted) {
+          setArchiveList([]);
+          setPreviewItem(null);
+          setLoadError(formatDataLoadError(getGovernanceFilePath('meeting-minutes.json'), err));
+        }
       });
-  }, []);
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   // فیلتر داده‌ها
   const filteredList = useMemo(() => {
@@ -62,6 +78,13 @@ export const CommitteeArchiveView: React.FC = () => {
 
   return (
     <div className="flex flex-col gap-6 animate-fadeIn" dir="rtl">
+      {loadError && (
+        <DataErrorBanner
+          title="خطا در بارگذاری آرشیو صورت‌جلسات کمیته انرژی"
+          errors={loadError}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       {/* سربرگ و فیلترهای آرشیو */}
       <div className="enms-card p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">

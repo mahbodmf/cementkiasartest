@@ -1,3 +1,8 @@
+import {
+  JALALI_SEASONS_MAP,
+  formatPeriodKeyLabel,
+} from '../../../../services/calendar';
+
 export type EnpiComplianceStatus = 'compliant' | 'warning' | 'non-compliant' | 'no-data';
 
 export type EnpiFilterMode = 'monthly' | 'seasonal' | 'yearly' | 'all';
@@ -287,27 +292,7 @@ export const DEFAULT_ENPI_CONFIG: EnpiConfig = {
   },
 };
 
-export const SEASONS_MAP: Record<string, { label: string; months: string[] }> = {
-  spring: { label: 'بهار', months: ['01', '02', '03'] },
-  summer: { label: 'تابستان', months: ['04', '05', '06'] },
-  autumn: { label: 'پاییز', months: ['07', '08', '09'] },
-  winter: { label: 'زمستان', months: ['10', '11', '12'] },
-};
-
-const PERSIAN_MONTH_NAMES: Record<number, string> = {
-  1: 'فروردین',
-  2: 'اردیبهشت',
-  3: 'خرداد',
-  4: 'تیر',
-  5: 'مرداد',
-  6: 'شهریور',
-  7: 'مهر',
-  8: 'آبان',
-  9: 'آذر',
-  10: 'دی',
-  11: 'بهمن',
-  12: 'اسفند',
-};
+export const SEASONS_MAP = JALALI_SEASONS_MAP;
 
 export function getComplianceStatus(
   actual: number | null,
@@ -340,11 +325,10 @@ export function getRegressionComplianceStatus(
 }
 
 export function formatPeriodLabel(periodKey: string, prodMonth?: any, energyMonth?: any): string {
-  const [yStr, mStr] = periodKey.split('_');
-  const mNum = Number(mStr);
-  const monthName =
-    prodMonth?.monthName || energyMonth?.monthName || PERSIAN_MONTH_NAMES[mNum] || mStr;
-  return `${monthName} ${yStr}`;
+  return formatPeriodKeyLabel(periodKey, {
+    monthNameOverride: prodMonth?.monthName || energyMonth?.monthName,
+    persianDigits: true,
+  });
 }
 
 export function computeRegressionForInputs(

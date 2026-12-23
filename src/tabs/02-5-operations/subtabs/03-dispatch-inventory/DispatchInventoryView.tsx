@@ -1,16 +1,32 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import * as XLSX from 'xlsx';
-import { Truck, Search, Download, RefreshCw } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  ComposedChart,
+  Bar,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  Legend,
+} from 'recharts';
+import { Truck, Search, Download, RefreshCw, BarChart3, ChevronDown, ChevronUp } from 'lucide-react';
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
+import { PeriodSelector } from '../../../../components/common/PeriodSelector';
+import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
+import { useTheme } from '../../../../context/ThemeContext';
 
 interface DispatchInventoryViewProps {
   externalPeriodKey?: string;
 }
 
 export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ externalPeriodKey }) => {
+  const { isDark } = useTheme();
   const [allDispatchData, setAllDispatchData] = useState<Record<string, any>>({});
   const [selectedPeriod, setSelectedPeriod] = useState<string>('');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [showChart, setShowChart] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
@@ -63,6 +79,17 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
     });
   }, [daysList, searchQuery]);
 
+  // داده نمودار یکپارچه تحویل (فله/پاکتی) و روند سیلوی کلینکر
+  const combinedChartData = useMemo(() => {
+    return daysList.map((d: any) => ({
+      day: toPersianDigits(d.dayNumber),
+      dateLabel: d.jalaliDate || `روز ${d.dayNumber}`,
+      bulkTon: Number(d.dispatch?.bulkType2Ton || 0),
+      bagTon: Number(d.dispatch?.bagType2Ton || 0),
+      clinkerSiloPct: Number(d.siloLevelsPercent?.clinkerMainSilo || 0),
+    }));
+  }, [daysList]);
+
   const totalDispatchTon = currentMonthData.totalDispatchTon || daysList.reduce((s: number, d: any) => s + (d.dispatch?.totalDispatchTon || 0), 0);
   const latestDay = daysList[daysList.length - 1] || {};
   const latestSilos = latestDay.siloLevelsPercent || {};
@@ -97,8 +124,11 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
     );
   }
 
+  const gridColor = isDark ? '#334155' : '#e2e8f0';
+  const textColor = isDark ? '#94a3b8' : '#64748b';
+
   return (
-    <div className="flex flex-col gap-5 text-xs animate-fadeIn" dir="rtl">
+    <div className="flex flex-col gap-4 text-xs animate-fadeIn" dir="rtl">
       {/* هدر کنترل دوره */}
       <div className="enms-card p-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-[var(--color-border-subtle)]">
@@ -107,7 +137,7 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
               <Truck className="w-6 h-6" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base font-bold text-[var(--color-text-primary)]">
                   تحویل، دیسپاچ، بارگیرخانه و سطح سیلوها (Cement Dispatch & Silos)
                 </h2>
@@ -120,17 +150,30 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
           </div>
 
           <div className="flex items-center gap-2.5 flex-wrap">
-            <select
+            <PeriodSelector
+              mode="monthly"
               value={selectedPeriod}
-              onChange={(e) => setSelectedPeriod(e.target.value)}
-              className="enms-select text-xs font-mono text-[var(--color-info)] font-bold cursor-pointer"
-            >
-              {Object.keys(allDispatchData).sort().map((k) => (
-                <option key={k} value={k} className="bg-[var(--color-bg-card)] text-[var(--color-text-primary)]">
-                  {allDispatchData[k]?.monthName || 'ماه'} {allDispatchData[k]?.year ? toPersianDigits(allDispatchData[k].year) : ''} ({k})
-                </option>
-              ))}
-            </select>
+              availableKeys={sortPeriodKeys(Object.keys(allDispatchData))}
+              periodCoverage={Object.entries(allDispatchData).reduce<Record<string, PeriodDataCoverage>>(
+                (acc, [k, v]) => {
+                  const days = Array.isArray(v?.days) ? v.days.length : 0;
+                  acc[k] = { recordCount: days, hasData: days > 0 };
+                  return acc;
+                },
+                {}
+              )}
+              monthNameOverrides={Object.entries(allDispatchData).reduce<Record<string, string>>(
+                (acc, [k, v]) => {
+                  if (typeof v?.monthName === 'string' && v.monthName.trim()) acc[k] = v.monthName.trim();
+                  return acc;
+                },
+                {}
+              )}
+              onSelectMonthly={setSelectedPeriod}
+              monthlyOnly
+              compact
+              showStepButtons
+            />
 
             <div className="relative">
               <input
@@ -142,6 +185,16 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
               />
               <Search className="w-3.5 h-3.5 text-[var(--color-text-muted)] absolute left-2.5 top-2.5" />
             </div>
+
+            <button
+              type="button"
+              onClick={() => setShowChart((prev) => !prev)}
+              className="enms-button enms-button-secondary text-xs flex items-center gap-1.5"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-[var(--color-info)]" />
+              <span>نمودار تحویل و سیلو</span>
+              {showChart ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
 
             <button onClick={handleExportExcel} className="enms-button enms-button-secondary text-xs flex items-center gap-1.5">
               <Download className="w-3.5 h-3.5 text-[var(--color-info)]" />
@@ -216,6 +269,66 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
             </div>
           </div>
         </div>
+
+        {/* نمودار یکپارچه و فشرده تحویل روزانه + سطح سیلوی کلینکر (ادغام‌شده از بخش پایش عملکرد) */}
+        {showChart && combinedChartData.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-[var(--color-border-subtle)]">
+            <div className="w-full h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <ComposedChart data={combinedChartData} margin={{ top: 8, right: 10, left: 10, bottom: 8 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
+                  <XAxis dataKey="day" tick={{ fill: textColor, fontSize: 10 }} />
+                  <YAxis
+                    yAxisId="ton"
+                    orientation="right"
+                    tick={{ fill: textColor, fontSize: 10 }}
+                    tickFormatter={(val) => toPersianDigits(val)}
+                  />
+                  <YAxis
+                    yAxisId="pct"
+                    orientation="left"
+                    domain={[0, 100]}
+                    tick={{ fill: '#f59e0b', fontSize: 10 }}
+                    tickFormatter={(val) => `${toPersianDigits(val)}٪`}
+                  />
+                  <Tooltip
+                    content={({ active, payload }) => {
+                      if (!active || !payload || payload.length === 0) return null;
+                      const label = payload[0]?.payload?.dateLabel || '';
+                      return (
+                        <div className="p-2.5 bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-lg shadow-xl text-xs text-[var(--color-text-primary)]">
+                          <div className="font-bold text-[var(--color-info)] mb-1">تاریخ: {toPersianDigits(label)}</div>
+                          {payload.map((entry, idx) => (
+                            <div key={idx} className="flex justify-between gap-4 py-0.5">
+                              <span className="text-[var(--color-text-muted)]">{entry.name}:</span>
+                              <span className="font-mono font-bold">
+                                {entry.dataKey === 'clinkerSiloPct'
+                                  ? `${toPersianDigits(Number(entry.value))}٪`
+                                  : `${toPersianDigits(formatPersianNumber(Number(entry.value)))} تن`}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: '11px' }} />
+                  <Bar yAxisId="ton" dataKey="bulkTon" name="فله تیپ ۲ (تن)" stackId="d" fill="#10b981" />
+                  <Bar yAxisId="ton" dataKey="bagTon" name="پاکت تیپ ۲ (تن)" stackId="d" fill="#3b82f6" radius={[3, 3, 0, 0]} />
+                  <Line
+                    yAxisId="pct"
+                    type="monotone"
+                    dataKey="clinkerSiloPct"
+                    name="سطح سیلوی کلینکر (٪)"
+                    stroke="#f59e0b"
+                    strokeWidth={2}
+                    dot={{ r: 2 }}
+                  />
+                </ComposedChart>
+              </ResponsiveContainer>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* جدول روزانه تحویل و بارگیرخانه */}

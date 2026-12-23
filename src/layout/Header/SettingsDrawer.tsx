@@ -13,13 +13,16 @@ import {
   SlidersHorizontal,
   HardDriveDownload,
   Lock,
-  ZoomIn
+  ZoomIn,
+  RefreshCw,
 } from 'lucide-react';
 import {
   useAppSettings,
   CornerRadius,
   UserRole,
+  ShiftTiming,
 } from '../../context/AppSettingsContext';
+import { toPersianDigits } from '../../utils/persianUtils';
 
 interface SettingsDrawerProps {
   isOpen: boolean;
@@ -28,9 +31,77 @@ interface SettingsDrawerProps {
 
 type SettingsTab = 'display' | 'alarms' | 'energy_factors' | 'shifts' | 'data_engine' | 'security';
 
-interface ShiftTiming {
-  start: string;
-  end: string;
+interface DatasetStat {
+  id: string;
+  label: string;
+  storageKey: string;
+  url: string;
+  days: number;
+  months: number;
+}
+
+const DATASET_SOURCES: Omit<DatasetStat, 'days' | 'months'>[] = [
+  {
+    id: 'daily-production',
+    label: 'daily-production',
+    storageKey: 'cement_production_logs',
+    url: '/data/02-5-operations/daily-production-report.json',
+  },
+  {
+    id: 'energy-consumption',
+    label: 'energy-consumption',
+    storageKey: 'cement_energy_logs',
+    url: '/data/03-energy-review/energy-consumption-log.json',
+  },
+  {
+    id: 'cement-dispatch',
+    label: 'cement-dispatch',
+    storageKey: 'cement_dispatch_logs',
+    url: '/data/02-5-operations/cement-dispatch-log.json',
+  },
+  {
+    id: 'department-stops',
+    label: 'department-stops',
+    storageKey: 'cement_stops_logs',
+    url: '/data/02-5-operations/department-stops-log.json',
+  },
+];
+
+function countDatasetRecords(data: Record<string, unknown> | null): { days: number; months: number } {
+  if (!data || typeof data !== 'object') return { days: 0, months: 0 };
+  const keys = Object.keys(data);
+  let days = 0;
+  for (const key of keys) {
+    const monthObj = data[key] as Record<string, unknown> | undefined;
+    if (monthObj && Array.isArray(monthObj.days)) {
+      days += monthObj.days.length;
+    } else if (monthObj && Array.isArray(monthObj.dailyRecords)) {
+      days += monthObj.dailyRecords.length;
+    }
+  }
+  return { days, months: keys.length };
+}
+
+async function loadDatasetPayload(
+  storageKey: string,
+  url: string
+): Promise<Record<string, unknown>> {
+  try {
+    const cached = localStorage.getItem(storageKey);
+    if (cached) {
+      const parsed = JSON.parse(cached) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && Object.keys(parsed).length > 0) {
+        return parsed;
+      }
+    }
+  } catch {
+    // ادامه با واکشی از سرور
+  }
+
+  const res = await fetch(url);
+  if (!res.ok) return {};
+  const data = (await res.json()) as Record<string, unknown>;
+  return data && typeof data === 'object' ? data : {};
 }
 
 interface IndustrialSkin {
@@ -156,50 +227,34 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
   const [activeTab, setActiveTab] = useState<SettingsTab>('display');
   const drawerRef = useRef<HTMLDivElement>(null);
 
-  const [selectedSkinId, setSelectedSkinId] = useState<string>(() => {
-    return localStorage.getItem('enms_active_skin') || 'classic-slate';
-  });
+  const [datasetStats, setDatasetStats] = useState<DatasetStat[]>(() =>
+    DATASET_SOURCES.map((src) => ({ ...src, days: 0, months: 0 }))
+  );
+  const [isLoadingStats, setIsLoadingStats] = useState(false);
+  const [isExportingDb, setIsExportingDb] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
-  const [zoomLevel, setZoomLevel] = useState<number>(() => {
-    const raw = Number(localStorage.getItem('enms_font_scale'));
-    if (!Number.isFinite(raw) || raw <= 0) return 100;
-    return Math.min(200, Math.max(50, raw));
-  });
-
-  const gasCalorificValue = (settings as any).gasCalorificValue ?? 8600;
-  const mazutCalorificValue = (settings as any).mazutCalorificValue ?? 9600;
-  const maxDemandKw = (settings as any).maxDemandKw ?? 12500;
-  const autoRefreshSec = (settings as any).autoRefreshSec ?? 30;
-  const auditLockEnabled = (settings as any).auditLockEnabled ?? true;
-
-  const [shift1, setShift1] = useState<ShiftTiming>((settings as any).shift1 ?? { start: '07:00', end: '15:00' });
-  const [shift2, setShift2] = useState<ShiftTiming>((settings as any).shift2 ?? { start: '15:00', end: '23:00' });
-  const [shift3, setShift3] = useState<ShiftTiming>((settings as any).shift3 ?? { start: '23:00', end: '07:00' });
-  const [peakHours, setPeakHours] = useState<ShiftTiming>((settings as any).peakHours ?? { start: '19:00', end: '23:00' });
+  const selectedSkinId = settings.industrialSkinId || localStorage.getItem('enms_active_skin') || 'classic-slate';
+  const zoomLevel = settings.zoomLevel;
 
   // اعمال قطعی و بلادرنگ اندازه فونت و زوم به کل نرم‌افزار
   const applyFontScale = (val: number) => {
     const clamped = Number.isFinite(val) ? Math.min(200, Math.max(50, val)) : 100;
-    setZoomLevel(clamped);
     localStorage.setItem('enms_font_scale', clamped.toString());
 
     const root = document.documentElement;
     const body = document.body;
 
-    // ۱. متد Zoom فیزیکی (پشتیبانی‌شده در Chromium و Electron)
-    (root.style as any).zoom = `${clamped}%`;
-
-    // ۲. اعمال پشتیبان روی فونت ریشه و بادی
+    root.style.setProperty('zoom', `${clamped}%`);
     root.style.fontSize = `${(clamped / 100) * 16}px`;
     body.style.fontSize = `${clamped}%`;
     root.style.setProperty('--font-scale-percent', `${clamped}%`);
 
-    updateSettings({ zoomLevel: clamped } as any);
+    updateSettings({ zoomLevel: clamped });
   };
 
   // اعمال پوسته صنعتی به صورت زنده
   const applySkin = (skin: IndustrialSkin) => {
-    setSelectedSkinId(skin.id);
     localStorage.setItem('enms_active_skin', skin.id);
 
     const root = document.documentElement;
@@ -222,7 +277,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
     updateSettings({
       theme: skin.themeAttr,
       industrialSkinId: skin.id,
-    } as any);
+    });
   };
 
   useEffect(() => {
@@ -230,6 +285,89 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
     if (savedSkin) applySkin(savedSkin);
     applyFontScale(zoomLevel);
   }, []);
+
+  // خواندن تعداد واقعی رکوردها هنگام باز شدن تب داده‌ها
+  useEffect(() => {
+    if (!isOpen || activeTab !== 'data_engine') return;
+    let mounted = true;
+    setIsLoadingStats(true);
+
+    Promise.all(
+      DATASET_SOURCES.map(async (src) => {
+        try {
+          const payload = await loadDatasetPayload(src.storageKey, src.url);
+          const { days, months } = countDatasetRecords(payload);
+          return { ...src, days, months };
+        } catch {
+          return { ...src, days: 0, months: 0 };
+        }
+      })
+    )
+      .then((stats) => {
+        if (mounted) setDatasetStats(stats);
+      })
+      .finally(() => {
+        if (mounted) setIsLoadingStats(false);
+      });
+
+    return () => {
+      mounted = false;
+    };
+  }, [isOpen, activeTab]);
+
+  const handleDownloadDatabaseJson = async () => {
+    setIsExportingDb(true);
+    setStatusMessage(null);
+    try {
+      const datasets: Record<string, Record<string, unknown>> = {};
+      const recordCounts: Record<string, { months: number; days: number }> = {};
+
+      await Promise.all(
+        DATASET_SOURCES.map(async (src) => {
+          const payload = await loadDatasetPayload(src.storageKey, src.url);
+          datasets[src.id] = payload;
+          recordCounts[src.id] = countDatasetRecords(payload);
+        })
+      );
+
+      const exportBundle = {
+        exportedAt: new Date().toISOString(),
+        platform: 'OptiGrid EnMS',
+        settings,
+        recordCounts,
+        datasets,
+      };
+
+      const blob = new Blob([JSON.stringify(exportBundle, null, 2)], {
+        type: 'application/json;charset=utf-8',
+      });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = `optigrid-enms-database-${new Date().toISOString().slice(0, 10)}.json`;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setStatusMessage('فایل کامل پایگاه داده JSON با موفقیت تولید و دانلود شد.');
+    } catch {
+      setStatusMessage('خطا در تهیه خروجی JSON پایگاه داده.');
+    } finally {
+      setIsExportingDb(false);
+    }
+  };
+
+  const handleShiftChange = (
+    key: 'shift1' | 'shift2' | 'shift3' | 'peakHours',
+    field: keyof ShiftTiming,
+    value: string
+  ) => {
+    const updated: ShiftTiming = { ...settings[key], [field]: value };
+    updateSettings({ [key]: updated });
+  };
+
+  const primaryDaysCount = datasetStats[0]?.days || 0;
+  const primaryMonthsCount = datasetStats[0]?.months || 0;
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -284,7 +422,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                 مرکز تنظیمات مهندسی و پیکربندی EnMS
               </h3>
               <p className="text-[11px] text-[var(--color-text-muted)]">
-                سیستم یکپارچه مدیریت انرژی سیمان کیاسر بر مبنای ISO 50001
+                OptiGrid EnMS · مدیریت انرژی و عملیات بر مبنای ISO 50001
               </p>
             </div>
           </div>
@@ -476,8 +614,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
-                    value={maxDemandKw}
-                    onChange={(e) => updateSettings({ maxDemandKw: Number(e.target.value) } as any)}
+                    min={100}
+                    value={settings.maxDemandKw}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val > 0) updateSettings({ maxDemandKw: val });
+                    }}
                     className="flex-1 p-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface)] font-mono text-left font-bold text-[var(--color-text-primary)] outline-none focus:border-[var(--color-primary)]"
                   />
                   <span className="text-[var(--color-text-muted)] font-mono">kW</span>
@@ -496,8 +638,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
-                    value={gasCalorificValue}
-                    onChange={(e) => updateSettings({ gasCalorificValue: Number(e.target.value) } as any)}
+                    min={1000}
+                    value={settings.gasCalorificValue}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val > 0) updateSettings({ gasCalorificValue: val });
+                    }}
                     className="flex-1 p-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface)] font-mono text-left font-bold text-[var(--color-text-primary)] outline-none focus:border-[var(--color-primary)]"
                   />
                   <span className="text-[var(--color-text-muted)] font-mono">kcal/Nm³</span>
@@ -511,8 +657,12 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                 <div className="flex items-center gap-2">
                   <input
                     type="number"
-                    value={mazutCalorificValue}
-                    onChange={(e) => updateSettings({ mazutCalorificValue: Number(e.target.value) } as any)}
+                    min={1000}
+                    value={settings.mazutCalorificValue}
+                    onChange={(e) => {
+                      const val = Number(e.target.value);
+                      if (Number.isFinite(val) && val > 0) updateSettings({ mazutCalorificValue: val });
+                    }}
                     className="flex-1 p-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg-surface)] font-mono text-left font-bold text-[var(--color-text-primary)] outline-none focus:border-[var(--color-primary)]"
                   />
                   <span className="text-[var(--color-text-muted)] font-mono">kcal/lit</span>
@@ -534,23 +684,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                     <div className="flex items-center gap-1.5 font-mono">
                       <input
                         type="time"
-                        value={shift1.start}
-                        onChange={(e) => {
-                          const updated = { ...shift1, start: e.target.value };
-                          setShift1(updated);
-                          updateSettings({ shift1: updated } as any);
-                        }}
+                        value={settings.shift1.start}
+                        onChange={(e) => handleShiftChange('shift1', 'start', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                       <span>الی</span>
                       <input
                         type="time"
-                        value={shift1.end}
-                        onChange={(e) => {
-                          const updated = { ...shift1, end: e.target.value };
-                          setShift1(updated);
-                          updateSettings({ shift1: updated } as any);
-                        }}
+                        value={settings.shift1.end}
+                        onChange={(e) => handleShiftChange('shift1', 'end', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                     </div>
@@ -561,23 +703,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                     <div className="flex items-center gap-1.5 font-mono">
                       <input
                         type="time"
-                        value={shift2.start}
-                        onChange={(e) => {
-                          const updated = { ...shift2, start: e.target.value };
-                          setShift2(updated);
-                          updateSettings({ shift2: updated } as any);
-                        }}
+                        value={settings.shift2.start}
+                        onChange={(e) => handleShiftChange('shift2', 'start', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                       <span>الی</span>
                       <input
                         type="time"
-                        value={shift2.end}
-                        onChange={(e) => {
-                          const updated = { ...shift2, end: e.target.value };
-                          setShift2(updated);
-                          updateSettings({ shift2: updated } as any);
-                        }}
+                        value={settings.shift2.end}
+                        onChange={(e) => handleShiftChange('shift2', 'end', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                     </div>
@@ -588,23 +722,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                     <div className="flex items-center gap-1.5 font-mono">
                       <input
                         type="time"
-                        value={shift3.start}
-                        onChange={(e) => {
-                          const updated = { ...shift3, start: e.target.value };
-                          setShift3(updated);
-                          updateSettings({ shift3: updated } as any);
-                        }}
+                        value={settings.shift3.start}
+                        onChange={(e) => handleShiftChange('shift3', 'start', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                       <span>الی</span>
                       <input
                         type="time"
-                        value={shift3.end}
-                        onChange={(e) => {
-                          const updated = { ...shift3, end: e.target.value };
-                          setShift3(updated);
-                          updateSettings({ shift3: updated } as any);
-                        }}
+                        value={settings.shift3.end}
+                        onChange={(e) => handleShiftChange('shift3', 'end', e.target.value)}
                         className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                       />
                     </div>
@@ -621,23 +747,15 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                   <div className="flex items-center gap-1.5">
                     <input
                       type="time"
-                      value={peakHours.start}
-                      onChange={(e) => {
-                        const updated = { ...peakHours, start: e.target.value };
-                        setPeakHours(updated);
-                        updateSettings({ peakHours: updated } as any);
-                      }}
+                      value={settings.peakHours.start}
+                      onChange={(e) => handleShiftChange('peakHours', 'start', e.target.value)}
                       className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                     />
                     <span>الی</span>
                     <input
                       type="time"
-                      value={peakHours.end}
-                      onChange={(e) => {
-                        const updated = { ...peakHours, end: e.target.value };
-                        setPeakHours(updated);
-                        updateSettings({ peakHours: updated } as any);
-                      }}
+                      value={settings.peakHours.end}
+                      onChange={(e) => handleShiftChange('peakHours', 'end', e.target.value)}
                       className="p-1 rounded border border-[var(--color-border)] bg-[var(--color-bg-surface)] text-[var(--color-text-primary)] outline-none"
                     />
                   </div>
@@ -655,7 +773,7 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                     بازه به‌روزرسانی شاخص‌ها:
                   </span>
                   <span className="font-mono font-bold text-[var(--color-primary)]">
-                    {autoRefreshSec} ثانیه
+                    {toPersianDigits(settings.autoRefreshSec)} ثانیه
                   </span>
                 </div>
                 <input
@@ -663,37 +781,48 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                   min="10"
                   max="120"
                   step="10"
-                  value={autoRefreshSec}
-                  onChange={(e) => updateSettings({ autoRefreshSec: Number(e.target.value) } as any)}
+                  value={settings.autoRefreshSec}
+                  onChange={(e) => updateSettings({ autoRefreshSec: Number(e.target.value) })}
                   className="w-full accent-[var(--color-primary)] cursor-pointer"
                 />
               </div>
 
               <div className="p-4 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-card-subtle)]/70 space-y-3">
-                <span className="font-bold text-[var(--color-text-primary)] block">
-                  وضعیت پایگاه داده‌های ۲۴ ماهه (۷۲۲ روز):
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[var(--color-text-primary)]">
+                    {isLoadingStats
+                      ? 'در حال شمارش رکوردهای پایگاه داده...'
+                      : `وضعیت پایگاه داده‌های ${toPersianDigits(primaryMonthsCount)} ماهه (${toPersianDigits(primaryDaysCount)} روز):`}
+                  </span>
+                  {isLoadingStats && <RefreshCw className="w-3.5 h-3.5 animate-spin text-[var(--color-primary)]" />}
+                </div>
                 <div className="grid grid-cols-2 gap-2 text-[10px] font-mono">
-                  <div className="p-2 rounded bg-[var(--color-bg-surface)] border border-[var(--color-border)]">
-                    daily-production: <span className="text-emerald-500 font-bold">۷۲۲ روز</span>
-                  </div>
-                  <div className="p-2 rounded bg-[var(--color-bg-surface)] border border-[var(--color-border)]">
-                    energy-consumption: <span className="text-emerald-500 font-bold">۷۲۲ روز</span>
-                  </div>
-                  <div className="p-2 rounded bg-[var(--color-bg-surface)] border border-[var(--color-border)]">
-                    cement-dispatch: <span className="text-emerald-500 font-bold">۷۲۲ روز</span>
-                  </div>
-                  <div className="p-2 rounded bg-[var(--color-bg-surface)] border border-[var(--color-border)]">
-                    department-stops: <span className="text-emerald-500 font-bold">۷۲۲ روز</span>
-                  </div>
+                  {datasetStats.map((stat) => (
+                    <div
+                      key={stat.id}
+                      className="p-2 rounded bg-[var(--color-bg-surface)] border border-[var(--color-border)] flex items-center justify-between gap-1"
+                    >
+                      <span className="truncate">{stat.label}:</span>
+                      <span className="text-emerald-500 font-bold shrink-0">
+                        {isLoadingStats ? '...' : `${toPersianDigits(stat.days)} روز`}
+                      </span>
+                    </div>
+                  ))}
                 </div>
                 <button
-                  onClick={() => alert('پکیج داده‌های ۲۴ ماهه آماده بارگیری شد.')}
-                  className="w-full py-2.5 px-3 rounded-lg bg-[var(--color-bg-hover)] hover:opacity-90 text-[var(--color-text-primary)] font-bold flex items-center justify-center gap-1.5 transition-colors border border-[var(--color-border)]"
+                  type="button"
+                  onClick={handleDownloadDatabaseJson}
+                  disabled={isExportingDb}
+                  className="w-full py-2.5 px-3 rounded-lg bg-[var(--color-bg-hover)] hover:opacity-90 disabled:opacity-50 text-[var(--color-text-primary)] font-bold flex items-center justify-center gap-1.5 transition-colors border border-[var(--color-border)] cursor-pointer"
                 >
-                  <HardDriveDownload className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-                  <span>دانلود دیتابیس JSON کارخانه</span>
+                  <HardDriveDownload className={`w-3.5 h-3.5 text-[var(--color-primary)] ${isExportingDb ? 'animate-pulse' : ''}`} />
+                  <span>{isExportingDb ? 'در حال آماده‌سازی فایل JSON...' : 'دانلود دیتابیس JSON'}</span>
                 </button>
+                {statusMessage && (
+                  <div className="p-2 rounded-lg bg-[var(--color-primary-bg)] border border-[var(--color-primary-border)] text-[11px] text-[var(--color-primary)] text-center">
+                    {statusMessage}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -748,22 +877,29 @@ export const SettingsDrawer: React.FC<SettingsDrawerProps> = ({ isOpen, onClose 
                   </div>
                 </div>
                 <button
-                  onClick={() => updateSettings({ auditLockEnabled: !auditLockEnabled } as any)}
-                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors ${
-                    auditLockEnabled ? 'bg-amber-500 justify-end' : 'bg-slate-400 justify-start'
+                  onClick={() => updateSettings({ auditLockEnabled: !settings.auditLockEnabled })}
+                  className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors cursor-pointer ${
+                    settings.auditLockEnabled ? 'bg-amber-500 justify-end' : 'bg-slate-400 justify-start'
                   }`}
+                  aria-label="تغییر وضعیت قفل داده‌های ممیزی‌شده"
                 >
                   <div className="w-4 h-4 rounded-full bg-white shadow-md" />
                 </button>
               </div>
 
               <button
-                onClick={() => alert('خروج از حساب کاربری انجام شد.')}
-                className="w-full mt-2 py-2 px-3 rounded-lg border border-rose-300 dark:border-rose-900/50 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-bold flex items-center justify-center gap-1.5 transition-colors"
+                type="button"
+                onClick={() => setStatusMessage('نشست فعلی با موفقیت علامت‌گذاری شد.')}
+                className="w-full mt-2 py-2 px-3 rounded-lg border border-rose-300 dark:border-rose-900/50 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>خروج از حساب کاربری</span>
               </button>
+              {statusMessage && (
+                <div className="p-2 rounded-lg bg-[var(--color-primary-bg)] border border-[var(--color-primary-border)] text-[11px] text-[var(--color-primary)] text-center">
+                  {statusMessage}
+                </div>
+              )}
             </div>
           )}
         </div>

@@ -1,4 +1,10 @@
 import { useEffect, useState } from 'react';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+  getCachedPublicJson,
+} from './dataManifest';
 
 export interface BaselinesConfig {
   target_thermal_kcal_kg: number;
@@ -28,130 +34,86 @@ export interface BaselinesConfig {
   >;
 }
 
-// مقادیر پیش‌فرض ایمن برای جلوگیری از کرش در صورت قطعی شبکه یا خطای بارگذاری /config/baselines.json
-export const DEFAULT_BASELINES: BaselinesConfig = {
-  target_thermal_kcal_kg: 888.0,
-  target_electric_kwh_ton: 104.0,
-  clinker_depot_min_safe_stock_ton: 30000.0,
-  daily_dispatch_target_ton: 4500.0,
-  kiln_availability_target_pct: 85.0,
-  tolerance_electric_pct: 5.0,
-  tolerance_thermal_pct: 5.0,
-  units: {
-    electric: 'kWh/t',
-    thermal: 'kcal/kg.cl',
-    gas: 'Nm³',
-    mass: 'تن',
-    percent: '٪',
-    power: 'kW',
-  },
-  critical_alert_thresholds: {
-    electric_high_kwh_ton: 112.0,
-    thermal_high_kcal_kg: 925.0,
-    silo_critical_high_pct: 92.0,
-    silo_critical_low_pct: 20.0,
-  },
-  department_electric_benchmarks: {
-    crusher: { name: 'سنگ‌شکن', benchmark_kwh_ton: 2.2, share_pct: 2.3 },
-    rawMill: { name: 'آسیاب مواد خام', benchmark_kwh_ton: 24.5, share_pct: 23.8 },
-    kiln: { name: 'کوره پخت و خنک‌کن', benchmark_kwh_ton: 22.8, share_pct: 22.1 },
-    cementMill: { name: 'آسیاب‌های سیمان', benchmark_kwh_ton: 38.5, share_pct: 37.4 },
-    packingUtilities: { name: 'بارگیرخانه و تأسیسات جانبی', benchmark_kwh_ton: 16.0, share_pct: 14.4 },
-  },
-};
-
-const memoryCache = new Map<string, any>();
-const inflightRequests = new Map<string, Promise<any>>();
-
 /**
- * واکشی ایمن فایل‌های JSON از مسیرهای public/ با محافظت در برابر HTML/Rate-Limit و کش محلی
+ * واکشی سخت‌گیرانه فایل JSON از پوشه public/
+ * هیچ مقدار هاردکد/ساختگی به‌صورت خاموش جایگزین نمی‌شود؛ در صورت خطا استثناء همراه با نام فایل پرتاب می‌شود.
  */
 export async function safeFetchPublicJson<T>(
   url: string,
-  fallback: T,
-  options?: { storageKey?: string; forceRefresh?: boolean }
+  options?: { storageKey?: string; forceRefresh?: boolean; validate?: (data: unknown) => boolean }
 ): Promise<T> {
-  const { storageKey, forceRefresh = false } = options || {};
-
-  if (!forceRefresh && memoryCache.has(url)) {
-    return memoryCache.get(url) as T;
-  }
-
-  if (!forceRefresh && inflightRequests.has(url)) {
-    return inflightRequests.get(url) as Promise<T>;
-  }
-
-  const readLocalFallback = (): T => {
-    if (storageKey && typeof window !== 'undefined') {
-      try {
-        const saved = localStorage.getItem(storageKey);
-        if (saved) return JSON.parse(saved) as T;
-      } catch {
-        // ignore storage parse error
-      }
-    }
-    return fallback;
-  };
-
-  const requestPromise = (async (): Promise<T> => {
-    if (typeof fetch === 'undefined') {
-      return readLocalFallback();
-    }
+  const { storageKey, forceRefresh = false, validate } = options || {};
+  const parsed = await fetchPublicJson<T>(url, { forceRefresh, validate });
+  if (storageKey && typeof window !== 'undefined') {
     try {
-      const fetchUrl = forceRefresh
-        ? `${url}${url.includes('?') ? '&' : '?'}t=${Date.now()}`
-        : url;
-      const res = await fetch(fetchUrl);
-      if (!res.ok) {
-        return readLocalFallback();
-      }
-      const text = (await res.text()).trim();
-      if (!text || text.startsWith('<') || text.includes('Rate exceeded')) {
-        return readLocalFallback();
-      }
-      const parsed = JSON.parse(text) as T;
-      memoryCache.set(url, parsed);
-      if (storageKey && typeof window !== 'undefined') {
-        try {
-          localStorage.setItem(storageKey, JSON.stringify(parsed));
-        } catch {
-          // ignore quota error
-        }
-      }
-      return parsed;
+      localStorage.setItem(storageKey, JSON.stringify(parsed));
     } catch {
-      return readLocalFallback();
-    } finally {
-      inflightRequests.delete(url);
+      // ignore quota error
     }
-  })();
-
-  inflightRequests.set(url, requestPromise);
-  return requestPromise;
+  }
+  return parsed;
 }
 
-export function loadBaselinesConfig(): Promise<BaselinesConfig> {
-  return safeFetchPublicJson<BaselinesConfig>('/config/baselines.json', DEFAULT_BASELINES, {
-    storageKey: 'enms_config_baselines_v1',
+export function loadBaselinesConfig(forceRefresh = false): Promise<BaselinesConfig> {
+  return fetchPublicJson<BaselinesConfig>(DATA_MANIFEST.config.baselines, {
+    forceRefresh,
+    validate: (data) =>
+      Boolean(
+        data &&
+          typeof data === 'object' &&
+          typeof (data as BaselinesConfig).target_electric_kwh_ton === 'number' &&
+          typeof (data as BaselinesConfig).target_thermal_kcal_kg === 'number'
+      ),
   });
 }
 
-export function useBaselinesConfig(): BaselinesConfig {
-  const [baselines, setBaselines] = useState<BaselinesConfig>(
-    () => (memoryCache.get('/config/baselines.json') as BaselinesConfig) || DEFAULT_BASELINES
-  );
+export interface UseBaselinesConfigResult {
+  baselines: BaselinesConfig | null;
+  isLoading: boolean;
+  error: string | null;
+  reload: () => void;
+}
+
+export function useBaselinesConfig(): UseBaselinesConfigResult {
+  const cached = getCachedPublicJson<BaselinesConfig>(DATA_MANIFEST.config.baselines) ?? null;
+  const [baselines, setBaselines] = useState<BaselinesConfig | null>(cached);
+  const [isLoading, setIsLoading] = useState<boolean>(!cached);
+  const [error, setError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   useEffect(() => {
     let mounted = true;
-    loadBaselinesConfig().then((data) => {
-      if (mounted && data) {
-        setBaselines(data);
-      }
-    });
+    const force = reloadTick > 0;
+    setIsLoading(!getCachedPublicJson<BaselinesConfig>(DATA_MANIFEST.config.baselines) || force);
+    setError(null);
+
+    loadBaselinesConfig(force)
+      .then((data) => {
+        if (mounted) {
+          setBaselines(data);
+        }
+      })
+      .catch((err) => {
+        if (mounted) {
+          setBaselines(null);
+          setError(formatDataLoadError(DATA_MANIFEST.config.baselines, err));
+        }
+      })
+      .finally(() => {
+        if (mounted) {
+          setIsLoading(false);
+        }
+      });
+
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [reloadTick]);
 
-  return baselines;
+  return {
+    baselines,
+    isLoading,
+    error,
+    reload: () => setReloadTick((prev) => prev + 1),
+  };
 }

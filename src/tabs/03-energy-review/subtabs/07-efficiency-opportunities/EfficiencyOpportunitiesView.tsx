@@ -8,7 +8,19 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
+import { PeriodSelector } from '../../../../components/common/PeriodSelector';
+import {
+  PeriodDataCoverage,
+  formatPeriodKeyLabel,
+  sortPeriodKeys,
+} from '../../../../services/calendar';
 import { DailyEfficiencyTrackingSection, DailyEfficiencyItem } from './DailyEfficiencyTrackingSection';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../../../components/common/DataErrorBanner';
 
 export interface EfficiencyOpportunitiesViewProps {
   equipmentEfficiency?: any[];
@@ -39,91 +51,124 @@ interface EfficiencyKpiCardConfig {
   type: string;
 }
 
-const DEFAULT_KPI_CARDS: EfficiencyKpiCardConfig[] = [
-  { id: '1', title: 'میانگین راندمان تجهیزات بارز', value: '۷۲', unit: '٪', subtitle: 'فاصله تا بنچ‌مارک استاندارد: ۶٪', type: 'gauge' },
-  { id: '2', title: 'تعداد فرصت‌های بهبود (EnOP)', value: '۴', unit: 'پروژه', subtitle: '۲ پروژه در حال پیگیری و اجرا', type: 'lightbulb' },
-  { id: '3', title: 'سرمایه‌گذاری پروژه‌های بهینه‌سازی', value: '۸۴,۵۰۰', unit: 'م.ریال', subtitle: 'دوره بازگشت سرمایه میانگین: ۱۱ ماه', type: 'dollar' },
-  { id: '4', title: 'تجهیزات نیازمند بهینه‌سازی', value: '۲', unit: 'دستگاه', subtitle: 'اتلاف حرارتی و مکانیکی نیازمند اقدام فوری', type: 'alert' },
-];
-
 export const EfficiencyOpportunitiesView: React.FC<EfficiencyOpportunitiesViewProps> = () => {
   const [equipmentList, setEquipmentList] = useState<SignificantEquipment[]>([]);
-  const [kpiCards, setKpiCards] = useState<EfficiencyKpiCardConfig[]>(DEFAULT_KPI_CARDS);
+  const [kpiCards, setKpiCards] = useState<EfficiencyKpiCardConfig[]>([]);
   const [activeTab, setActiveTab] = useState<'benchmarks' | 'enop_projects'>('benchmarks');
   const [searchFilter, setSearchFilter] = useState<string>('');
   const [allProdData, setAllProdData] = useState<Record<string, any>>({});
   const [selectedPeriodKey, setSelectedPeriodKey] = useState<string>('');
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
-  // ۱. واکشی داده‌های پیکربندی و تجهیزات از فایل‌های JSON در پوشه public
+  // ۱. واکشی سخت‌گیرانه داده‌های پیکربندی و تجهیزات از فایل‌های JSON در پوشه public
   useEffect(() => {
+    let mounted = true;
+    const force = reloadTick > 0;
+
     const loadConfiguration = async () => {
       setIsLoading(true);
-      try {
-        // خواندن لیست تجهیزات بارز و بنچ‌مارک‌ها
-        const equipRes = await fetch('/data/03-energy-review/equipment-benchmarks.json');
-        if (equipRes.ok) {
-          const equipData = await equipRes.json();
-          const rawList = Array.isArray(equipData) ? equipData : (equipData.equipmentBenchmarks || []);
-          const normalized: SignificantEquipment[] = rawList.map((item: any) => ({
-            tag: item.tag || '',
-            name: item.name || '',
-            department: item.department || '',
-            nominalCapacity: item.nominalCapacity || '',
-            operatingEfficiency: item.operatingEfficiency ?? item.operatingEfficiencyPct ?? 65,
-            benchmarkEfficiency: item.benchmarkEfficiency ?? item.benchmarkEfficiencyPct ?? 70,
-            lossFactors: Array.isArray(item.lossFactors) ? item.lossFactors.join('؛ ') : (item.lossFactors || ''),
-            correctiveAction: item.correctiveAction || '',
-            status: item.status || 'needs_improvement',
-          }));
-          setEquipmentList(normalized);
-        }
+      const nextErrors: DataErrorItem[] = [];
 
-        // خواندن کارت‌های شاخص کلیدی بالای صفحه
-        const kpiRes = await fetch('/data/03-energy-review/efficiency-kpis-config.json');
-        if (kpiRes.ok) {
-          const kpiData = await kpiRes.json();
-          if (Array.isArray(kpiData)) {
-            setKpiCards(kpiData);
-          } else if (kpiData.kpiCards && Array.isArray(kpiData.kpiCards)) {
-            setKpiCards(kpiData.kpiCards);
-          } else {
-            setKpiCards(DEFAULT_KPI_CARDS);
-          }
-        } else {
-          setKpiCards(DEFAULT_KPI_CARDS);
-        }
+      const [equipRes, kpiRes] = await Promise.allSettled([
+        fetchPublicJson<any>(DATA_MANIFEST.energyReview.equipmentBenchmarks, { forceRefresh: force }),
+        fetchPublicJson<any>(DATA_MANIFEST.energyReview.efficiencyKpisConfig, { forceRefresh: force }),
+      ]);
 
-        // خواندن لاگ‌های تولید کارخانه
-        const savedProd = localStorage.getItem('cement_production_logs');
-        if (savedProd) {
-          const parsed = JSON.parse(savedProd);
-          setAllProdData(parsed);
-          const keys = Object.keys(parsed).sort();
-          if (keys.length > 0) {
-            setSelectedPeriodKey(keys[keys.length - 1]);
-          }
-        } else {
-          const prodRes = await fetch('/data/02-5-operations/daily-production-report.json');
-          if (prodRes.ok) {
-            const parsed = await prodRes.json();
-            setAllProdData(parsed);
-            localStorage.setItem('cement_production_logs', JSON.stringify(parsed));
-            const keys = Object.keys(parsed).sort();
-            if (keys.length > 0) {
-              setSelectedPeriodKey(keys[keys.length - 1]);
-            }
-          }
-        }
-      } catch (err) {
-        console.error('Error fetching efficiency data and configuration:', err);
-      } finally {
-        setIsLoading(false);
+      if (!mounted) return;
+
+      if (equipRes.status === 'fulfilled') {
+        const equipData = equipRes.value;
+        const rawList = Array.isArray(equipData) ? equipData : equipData?.equipmentBenchmarks || [];
+        const normalized: SignificantEquipment[] = rawList.map((item: any) => ({
+          tag: item.tag || '',
+          name: item.name || '',
+          department: item.department || '',
+          nominalCapacity: item.nominalCapacity || '',
+          operatingEfficiency: item.operatingEfficiency ?? item.operatingEfficiencyPct ?? 0,
+          benchmarkEfficiency: item.benchmarkEfficiency ?? item.benchmarkEfficiencyPct ?? 0,
+          lossFactors: Array.isArray(item.lossFactors) ? item.lossFactors.join('؛ ') : item.lossFactors || '',
+          correctiveAction: item.correctiveAction || '',
+          status: item.status || 'needs_improvement',
+        }));
+        setEquipmentList(normalized);
+      } else {
+        setEquipmentList([]);
+        nextErrors.push({
+          filePath: DATA_MANIFEST.energyReview.equipmentBenchmarks,
+          message: formatDataLoadError(DATA_MANIFEST.energyReview.equipmentBenchmarks, equipRes.reason),
+        });
       }
+
+      if (kpiRes.status === 'fulfilled') {
+        const kpiData = kpiRes.value;
+        if (Array.isArray(kpiData)) {
+          setKpiCards(kpiData);
+        } else if (kpiData?.kpiCards && Array.isArray(kpiData.kpiCards)) {
+          setKpiCards(kpiData.kpiCards);
+        } else {
+          setKpiCards([]);
+          nextErrors.push({
+            filePath: DATA_MANIFEST.energyReview.efficiencyKpisConfig,
+            message: `ساختار فایل ${DATA_MANIFEST.energyReview.efficiencyKpisConfig} فاقد آرایه معتبر kpiCards است.`,
+          });
+        }
+      } else {
+        setKpiCards([]);
+        nextErrors.push({
+          filePath: DATA_MANIFEST.energyReview.efficiencyKpisConfig,
+          message: formatDataLoadError(DATA_MANIFEST.energyReview.efficiencyKpisConfig, kpiRes.reason),
+        });
+      }
+
+      // خواندن لاگ‌های تولید کارخانه
+      let loadedProd: Record<string, any> | null = null;
+      const savedProd = localStorage.getItem('cement_production_logs');
+      if (savedProd && !force) {
+        try {
+          loadedProd = JSON.parse(savedProd);
+        } catch {
+          localStorage.removeItem('cement_production_logs');
+        }
+      }
+
+      if (!loadedProd) {
+        try {
+          loadedProd = await fetchPublicJson<Record<string, any>>(
+            DATA_MANIFEST.operationsLogs.productionReport,
+            { forceRefresh: force }
+          );
+          try {
+            localStorage.setItem('cement_production_logs', JSON.stringify(loadedProd));
+          } catch {
+            // ignore quota errors
+          }
+        } catch (err) {
+          nextErrors.push({
+            filePath: DATA_MANIFEST.operationsLogs.productionReport,
+            message: formatDataLoadError(DATA_MANIFEST.operationsLogs.productionReport, err),
+          });
+        }
+      }
+
+      if (loadedProd) {
+        setAllProdData(loadedProd);
+        const keys = Object.keys(loadedProd).sort();
+        if (keys.length > 0) {
+          setSelectedPeriodKey(keys[keys.length - 1]);
+        }
+      }
+
+      setLoadErrors(nextErrors);
+      setIsLoading(false);
     };
 
-    loadConfiguration();
-  }, []);
+    void loadConfiguration();
+    return () => {
+      mounted = false;
+    };
+  }, [reloadTick]);
 
   // ۲. استخراج کاملاً داینامیک رکوردهای روزانه راندمان
   const currentPeriodData = allProdData[selectedPeriodKey] || {};
@@ -188,9 +233,9 @@ export const EfficiencyOpportunitiesView: React.FC<EfficiencyOpportunitiesViewPr
       e.tag.includes(searchFilter)
   );
 
-  const periodTitle = currentPeriodData.monthName
-    ? `${currentPeriodData.monthName} ${toPersianDigits(currentPeriodData.year)}`
-    : selectedPeriodKey || '';
+  const periodTitle = formatPeriodKeyLabel(selectedPeriodKey, {
+    monthNameOverride: currentPeriodData.monthName,
+  });
 
   const getCardIcon = (type: string) => {
     switch (type) {
@@ -231,6 +276,13 @@ export const EfficiencyOpportunitiesView: React.FC<EfficiencyOpportunitiesViewPr
 
   return (
     <div className="space-y-5 animate-fadeIn text-xs" dir="rtl">
+      {loadErrors.length > 0 && (
+        <DataErrorBanner
+          title="خطا در بارگذاری فایل‌های راندمان و فرصت‌های بهبود"
+          errors={loadErrors}
+          onRetry={() => setReloadTick((prev) => prev + 1)}
+        />
+      )}
       {/* رندر کاملاً داینامیک باکس‌های شاخص کلیدی از فایل کانفیگ */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
         {kpiCards.map((card) => (
@@ -276,18 +328,35 @@ export const EfficiencyOpportunitiesView: React.FC<EfficiencyOpportunitiesViewPr
           </div>
 
           <div className="flex items-center gap-2">
-            {/* انتخاب‌گر دوره جهت پایش زنده راندمان */}
-            <select
+            {/* انتخابگر یکپارچه دوره جهت پایش زنده راندمان */}
+            <PeriodSelector
+              mode="monthly"
               value={selectedPeriodKey}
-              onChange={(e) => setSelectedPeriodKey(e.target.value)}
-              className="bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] rounded px-2.5 py-1 text-xs text-amber-400 font-mono focus:outline-none"
-            >
-              {Object.keys(allProdData).sort().map((k) => (
-                <option key={k} value={k}>
-                  {allProdData[k]?.monthName || 'ماه'} {allProdData[k]?.year ? toPersianDigits(allProdData[k].year) : ''} ({k})
-                </option>
-              ))}
-            </select>
+              availableKeys={sortPeriodKeys(Object.keys(allProdData))}
+              periodCoverage={Object.entries(allProdData).reduce<Record<string, PeriodDataCoverage>>(
+                (acc, [k, v]) => {
+                  const days = Array.isArray(v?.days)
+                    ? v.days.length
+                    : Array.isArray(v?.dailyRecords)
+                    ? v.dailyRecords.length
+                    : 0;
+                  acc[k] = { recordCount: days, hasData: days > 0 };
+                  return acc;
+                },
+                {}
+              )}
+              monthNameOverrides={Object.entries(allProdData).reduce<Record<string, string>>(
+                (acc, [k, v]) => {
+                  if (typeof v?.monthName === 'string' && v.monthName.trim()) acc[k] = v.monthName.trim();
+                  return acc;
+                },
+                {}
+              )}
+              onSelectMonthly={setSelectedPeriodKey}
+              monthlyOnly
+              compact
+              showStepButtons
+            />
 
             <div className="relative">
               <input

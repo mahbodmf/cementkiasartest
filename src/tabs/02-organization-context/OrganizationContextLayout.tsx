@@ -26,27 +26,32 @@ import LegalRequirementsView from './subtabs/04-legal-requirements';
 import PolicyStrategyView from './subtabs/05-policy-strategy';
 import StrategicObjectivesBscView from './subtabs/06-strategic-objectives-bsc';
 
-import { safeFetchPublicJson } from '../../services/configService';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../components/common/DataErrorBanner';
 
 export interface OrganizationContextLayoutProps {
   activeSubTab?: ContextSubTabId | string;
   onSubTabChange?: (subTab: ContextSubTabId) => void;
 }
 
-const defaultProfile: OrganizationProfile = {
-  companyName: 'شرکت صنایع سیمان کیاسر (سهامی عام)',
-  plantLocation: 'مازندران، شهرستان ساری، بخش چهاردانگه، کیلومتر ۴۵ جاده ساری - سمنان، کیاسر',
-  clinkerCapacityTpd: 2000,
-  cementCapacityTpd: 2300,
-  scopeStatement: 'دامنه سیستم مدیریت انرژی شرکت سیمان کیاسر، دربرگیرنده کلیه فرآیندها، فعالیت‌ها، تجهیزات و تأسیسات پشتیبان مرتبط با تولید سیمان تیپ ۲ در بخش صنعتی کارخانه می‌باشد.',
-  physicalBoundary: 'محدوده فنس کارخانه سیمان کیاسر به مساحت ۴۵ هکتار، ابنیه صنعتی خط تولید، سیلوها، ایستگاه تقلیل فشار گاز CGS، پست‌های برق ۱ تا ۵، دپوی مواد اولیه و بارگیرخانه',
-  processBoundary: 'کلیه فرآیندهای صنعتی از ورود سنگ‌آهک به سنگ‌شکن تا سایش مواد خام، پیش‌گرمکن و خط پخت کلینکر، سایش سیمان، ذخیره‌سازی در سیلوها و بارگیری فله و پاکتی',
+const EMPTY_PROFILE: OrganizationProfile = {
+  companyName: '',
+  plantLocation: '',
+  clinkerCapacityTpd: 0,
+  cementCapacityTpd: 0,
+  scopeStatement: '',
+  physicalBoundary: '',
+  processBoundary: '',
   boundariesMatrix: [],
   energySources: [],
   departments: [],
 };
 
-const defaultSwot: OrganizationSwot = {
+const EMPTY_SWOT: OrganizationSwot = {
   internalStrengths: [],
   internalWeaknesses: [],
   externalOpportunities: [],
@@ -104,64 +109,93 @@ export const OrganizationContextLayout: React.FC<OrganizationContextLayoutProps>
   const [currentTab, setCurrentTab] = useState<string>(() => normalizeTabKey(activeSubTab as string));
   const [isEditing, setIsEditing] = useState<boolean>(false);
 
-  // استیت‌های داده‌ای ساب‌تب‌ها با مقادیر اولیه ایمن و بارگذاری مستقیم از public/data/02-organization-context/
-  const [profile, setProfile] = useState<OrganizationProfile>(defaultProfile);
-  const [swot, setSwot] = useState<OrganizationSwot>(defaultSwot);
+  // استیت‌های داده‌ای ساب‌تب‌ها با بارگذاری سخت‌گیرانه از public/data/02-organization-context/
+  const [profile, setProfile] = useState<OrganizationProfile>(EMPTY_PROFILE);
+  const [swot, setSwot] = useState<OrganizationSwot>(EMPTY_SWOT);
   const [stakeholders, setStakeholders] = useState<OrganizationStakeholder[]>([]);
   const [requirements, setRequirements] = useState<OrganizationLegalRequirement[]>([]);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   // بارگذاری ایمن داده‌ها از فایل‌های JSON مسیر public/data/02-organization-context/
   useEffect(() => {
     let isMounted = true;
+    const force = reloadTick > 0;
+    const nextErrors: DataErrorItem[] = [];
 
-    safeFetchPublicJson<any>('/data/02-organization-context/profile.json', defaultProfile, {
-      storageKey: 'enms_org_profile_v1',
-    }).then((data) => {
-      if (isMounted && data) {
-        setProfile((prev) => ({
-          ...prev,
+    const loadAll = async () => {
+      const results = await Promise.allSettled([
+        fetchPublicJson<any>(DATA_MANIFEST.organizationContext.profile, { forceRefresh: force }),
+        fetchPublicJson<any>(DATA_MANIFEST.organizationContext.context, { forceRefresh: force }),
+        fetchPublicJson<any>(DATA_MANIFEST.organizationContext.stakeholders, { forceRefresh: force }),
+        fetchPublicJson<any>(DATA_MANIFEST.organizationContext.legalRequirements, { forceRefresh: force }),
+      ]);
+
+      if (!isMounted) return;
+
+      const [profRes, ctxRes, stakeRes, legalRes] = results;
+
+      if (profRes.status === 'fulfilled' && profRes.value) {
+        const data = profRes.value;
+        setProfile({
+          ...EMPTY_PROFILE,
           ...data,
-          companyName: data.companyName || data.scope?.companyName || prev.companyName,
-          plantLocation: data.plantLocation || data.scope?.plantLocation || prev.plantLocation,
-          clinkerCapacityTpd: data.clinkerCapacityTpd || data.scope?.clinkerCapacityTpd || prev.clinkerCapacityTpd,
-          cementCapacityTpd: data.cementCapacityTpd || data.scope?.cementCapacityTpd || prev.cementCapacityTpd,
-          physicalBoundary: data.physicalBoundary || data.scope?.physicalBoundary || prev.physicalBoundary,
-          processBoundary: data.processBoundary || data.scope?.processBoundary || prev.processBoundary,
-          boundariesMatrix: data.boundariesMatrix || prev.boundariesMatrix,
-          energySources: data.energySources || prev.energySources,
-          departments: data.departments || prev.departments,
-        }));
+          companyName: data.companyName || data.scope?.companyName || '',
+          plantLocation: data.plantLocation || data.scope?.plantLocation || '',
+          clinkerCapacityTpd: data.clinkerCapacityTpd || data.scope?.clinkerCapacityTpd || 0,
+          cementCapacityTpd: data.cementCapacityTpd || data.scope?.cementCapacityTpd || 0,
+          physicalBoundary: data.physicalBoundary || data.scope?.physicalBoundary || '',
+          processBoundary: data.processBoundary || data.scope?.processBoundary || '',
+          boundariesMatrix: data.boundariesMatrix || [],
+          energySources: data.energySources || [],
+          departments: data.departments || [],
+        });
+      } else if (profRes.status === 'rejected') {
+        nextErrors.push({
+          filePath: DATA_MANIFEST.organizationContext.profile,
+          message: formatDataLoadError(DATA_MANIFEST.organizationContext.profile, profRes.reason),
+        });
       }
-    });
 
-    safeFetchPublicJson<any>('/data/02-organization-context/organization-context.json', { swotAnalysis: defaultSwot }, {
-      storageKey: 'enms_org_context_v1',
-    }).then((data) => {
-      if (isMounted && data?.swotAnalysis) {
-        setSwot(data.swotAnalysis);
+      if (ctxRes.status === 'fulfilled' && ctxRes.value?.swotAnalysis) {
+        setSwot(ctxRes.value.swotAnalysis);
+      } else if (ctxRes.status === 'rejected') {
+        nextErrors.push({
+          filePath: DATA_MANIFEST.organizationContext.context,
+          message: formatDataLoadError(DATA_MANIFEST.organizationContext.context, ctxRes.reason),
+        });
       }
-    });
 
-    safeFetchPublicJson<any>('/data/02-organization-context/stakeholders.json', [], {
-      storageKey: 'enms_org_stakeholders_v1',
-    }).then((data) => {
-      if (!isMounted) return;
-      if (Array.isArray(data)) setStakeholders(data);
-      else if (data?.stakeholders) setStakeholders(data.stakeholders);
-    });
+      if (stakeRes.status === 'fulfilled') {
+        const data = stakeRes.value;
+        if (Array.isArray(data)) setStakeholders(data);
+        else if (Array.isArray(data?.stakeholders)) setStakeholders(data.stakeholders);
+      } else {
+        nextErrors.push({
+          filePath: DATA_MANIFEST.organizationContext.stakeholders,
+          message: formatDataLoadError(DATA_MANIFEST.organizationContext.stakeholders, stakeRes.reason),
+        });
+      }
 
-    safeFetchPublicJson<any>('/data/02-organization-context/legal-requirements.json', [], {
-      storageKey: 'enms_org_legal_v1',
-    }).then((data) => {
-      if (!isMounted) return;
-      if (Array.isArray(data)) setRequirements(data);
-      else if (data?.requirements) setRequirements(data.requirements);
-    });
+      if (legalRes.status === 'fulfilled') {
+        const data = legalRes.value;
+        if (Array.isArray(data)) setRequirements(data);
+        else if (Array.isArray(data?.requirements)) setRequirements(data.requirements);
+      } else {
+        nextErrors.push({
+          filePath: DATA_MANIFEST.organizationContext.legalRequirements,
+          message: formatDataLoadError(DATA_MANIFEST.organizationContext.legalRequirements, legalRes.reason),
+        });
+      }
 
+      setLoadErrors(nextErrors);
+    };
+
+    void loadAll();
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
 
   // ۳. همگام‌سازی فوری استیت صفحه با کلیک‌های سایدبار
   useEffect(() => {
@@ -304,8 +338,15 @@ export const OrganizationContextLayout: React.FC<OrganizationContextLayoutProps>
         </div>
       </div>
 
-      {/* ۵. ناحیه رندر قطعی ساب‌تب فعال بدون خالی ماندن صفحه */}
-      <div className="w-full">
+      {/* ۵. ناحیه رندر قطعی ساب‌تب فعال */}
+      <div className="w-full space-y-4">
+        {loadErrors.length > 0 && (
+          <DataErrorBanner
+            title="خطا در بارگذاری فایل‌های بافت سازمان"
+            errors={loadErrors}
+            onRetry={() => setReloadTick((prev) => prev + 1)}
+          />
+        )}
         {currentTab === 'profile' && (
           <OrganizationProfileView
             profile={profile}

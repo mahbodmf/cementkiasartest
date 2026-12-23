@@ -11,6 +11,7 @@ import {
 } from './types';
 import { AppSettingsProvider, useAppSettings } from './context/AppSettingsContext';
 import { DataProvider, useData } from './context/DataContext';
+import { PeriodProvider, usePeriod } from './context/PeriodContext';
 import { AIProvider } from './context/AIContext';
 import Header from './layout/Header';
 import Sidebar from './layout/Sidebar';
@@ -22,11 +23,25 @@ import EnergyPerformance from './tabs/04-energy-performance';
 import EnergyCommitteeTab from './tabs/05-energy-committee';
 import { EnergyObjectivesLayout } from './tabs/06-energy-objectives-projects';
 import GoogleDriveTab from './tabs/07-google-drive';
+import DataHubArchiveTab from './tabs/08-data-hub-archive';
+import HelpGuideTab from './tabs/09-help-guide';
 import DatasetViewerModal from './shared/Modal';
-import { masterDataset } from './data/mockEnMSDataset';
+import { DataErrorBanner, DataErrorItem } from './components/common/DataErrorBanner';
+import { PeriodSelector } from './components/common/PeriodSelector';
 import { toPersianDigits, formatPersianNumber } from './utils/persianUtils';
 import { NAVIGATION_CONFIG } from './config/navigation';
 import { parseCementExcel, MonthDataBundle } from './utils/excelParser';
+import {
+  PeriodMode,
+  detectJalaliMonthFromFileName,
+  formatPeriodDisplayLabel,
+} from './services/calendar';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+  clearPublicJsonCache,
+} from './services/dataManifest';
 import {
   safeJsonParse,
   validateUploadFile,
@@ -40,7 +55,6 @@ import {
   Activity,
   Database,
   Upload,
-  Calendar,
   Edit3,
   Check,
   Flame,
@@ -56,47 +70,11 @@ interface HeaderKpiItem {
   value: string;
   unit: string;
   subtitle: string;
+  alertStatus?: 'normal' | 'warning' | 'critical';
+  alertText?: string;
 }
 
-export type TimeFilterMode = 'monthly' | 'seasonal' | 'yearly';
-
-const DEFAULT_HEADER_KPIS: HeaderKpiItem[] = [
-  {
-    id: 'thermal_energy',
-    title: 'کل مصرف انرژی حرارتی',
-    value: '۱,۸۲۰,۰۰۰',
-    unit: 'GJ',
-    subtitle: 'معادل گاز طبیعی و مازوت',
-  },
-  {
-    id: 'electrical_energy',
-    title: 'کل مصرف برق سالانه',
-    value: '۶۵,۰۰۰',
-    unit: 'MWh',
-    subtitle: 'پست ۶۳/۶.۳ کیلوولت کارخانه',
-  },
-  {
-    id: 'gas_quota',
-    title: 'سهم گاز طبیعی پکت',
-    value: '۴۸.۵',
-    unit: 'میلیون Nm³',
-    subtitle: 'ایستگاه تقلیل فشار CGS',
-  },
-  {
-    id: 'compressed_air',
-    title: 'هوای فشرده تولیدی',
-    value: '۱۸.۵',
-    unit: 'میلیون Nm³',
-    subtitle: 'فشار کاری ۷.۵ بار',
-  },
-  {
-    id: 'clinker_target',
-    title: 'هدف تولید کلینکر',
-    value: '۶۸۰,۰۰۰',
-    unit: 'تن',
-    subtitle: 'سیمان: ۷۲۰,۰۰۰ تن',
-  },
-];
+export type TimeFilterMode = PeriodMode;
 
 const AppInner: React.FC = () => {
   const [currentMainTab, setCurrentMainTab] = useState<MainTabId>('executive');
@@ -112,123 +90,152 @@ const AppInner: React.FC = () => {
 
   // وضعیت ویرایش و نگهداری کارت‌های کلان هدر
   const [isEditMode, setIsEditMode] = useState<boolean>(false);
-  const [headerKpis, setHeaderKpis] = useState<HeaderKpiItem[]>(DEFAULT_HEADER_KPIS);
-
-  // وضعیت فیلتر زمانی
-  const [timeFilterMode, setTimeFilterMode] = useState<TimeFilterMode>('monthly');
-  const [selectedMonthKey, setSelectedMonthKey] = useState<string>('1405_05');
-  const [selectedSeasonYear, setSelectedSeasonYear] = useState<string>('1405');
-  const [selectedSeason, setSelectedSeason] = useState<string>('summer');
-  const [selectedYearOnly, setSelectedYearOnly] = useState<string>('1405');
+  const [headerKpis, setHeaderKpis] = useState<HeaderKpiItem[]>([]);
 
   // وضعیت لاگ‌های داده و آپلود اکسل
   const [dispatchLogs, setDispatchLogs] = useState<Record<string, any>>({});
   const [productionLogs, setProductionLogs] = useState<Record<string, any>>({});
   const [stopsLogs, setStopsLogs] = useState<Record<string, any>>({});
   const [energyLogs, setEnergyLogs] = useState<Record<string, any>>({});
+  const [appDataErrors, setAppDataErrors] = useState<DataErrorItem[]>([]);
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [isUploading, setIsUploading] = useState<boolean>(false);
+  const [logsReloadTick, setLogsReloadTick] = useState<number>(0);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const { getFilteredData, filters } = useData();
-  const { settings } = useAppSettings();
+  const { getFilteredData, dataErrors, refreshData } = useData();
+  const { settings, isReadOnly } = useAppSettings();
+  const {
+    mode: timeFilterMode,
+    selectedMonthKey,
+    selectedSeasonYear,
+    selectedSeason,
+    selectedYear: selectedYearOnly,
+    activeCalendarKeys,
+    monthNameOverrides,
+    registerPeriodMaps,
+    syncUploadedPeriod,
+  } = usePeriod();
 
-  // ۱. بارگذاری اولیه کارت‌های کلان و دیتابیس از LocalStorage یا /public
   useEffect(() => {
-    const savedKpis = localStorage.getItem('enms_header_kpis');
-    if (savedKpis) {
-      try {
-        const parsed = safeJsonParse<HeaderKpiItem[]>(savedKpis);
-        if (Array.isArray(parsed)) setHeaderKpis(parsed);
-      } catch (e) {
-        console.error('Error parsing saved KPIs:', e);
-      }
-    } else {
-      fetch('/config/headerKpiConfig.json')
-        .then((res) => (res.ok ? res.json() : Promise.reject()))
-        .then((data) => setHeaderKpis(data))
-        .catch(() => setHeaderKpis(DEFAULT_HEADER_KPIS));
+    if (isReadOnly && isEditMode) {
+      setIsEditMode(false);
     }
+  }, [isReadOnly, isEditMode]);
 
-    const loadLog = (storageKey: string, fetchUrl: string, setter: (d: any) => void) => {
-      const saved = localStorage.getItem(storageKey);
-      if (saved) {
+  // ۱. بارگذاری سخت‌گیرانه کارت‌های کلان و دیتابیس از مسیرهای استاندارد /config و /data داخل public
+  useEffect(() => {
+    let mounted = true;
+    const force = logsReloadTick > 0;
+    const nextErrors: DataErrorItem[] = [];
+
+    const loadAllInitial = async () => {
+      // کارت‌های کلان هدر: ابتدا تنظیم ذخیره‌شده کاربر (اگر موجود و معتبر است)، وگرنه /config/headerKpiConfig.json
+      const savedKpis = localStorage.getItem('enms_header_kpis');
+      let loadedKpisFromStorage = false;
+      if (savedKpis && !force) {
         try {
-          setter(safeJsonParse(saved));
-          return;
+          const parsed = safeJsonParse<HeaderKpiItem[]>(savedKpis);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (mounted) setHeaderKpis(parsed);
+            loadedKpisFromStorage = true;
+          }
         } catch {
-          /* fallback */
+          localStorage.removeItem('enms_header_kpis');
         }
       }
-      fetch(fetchUrl)
-        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-        .then((data) => {
-          setter(data);
-          localStorage.setItem(storageKey, JSON.stringify(data));
-        })
-        .catch((err) => console.warn(`Could not load ${fetchUrl}:`, err));
+      if (!loadedKpisFromStorage) {
+        try {
+          const data = await fetchPublicJson<HeaderKpiItem[]>(DATA_MANIFEST.config.headerKpis, {
+            forceRefresh: force,
+            validate: (d) => Array.isArray(d),
+          });
+          if (mounted) setHeaderKpis(data);
+        } catch (err) {
+          nextErrors.push({
+            filePath: DATA_MANIFEST.config.headerKpis,
+            message: formatDataLoadError(DATA_MANIFEST.config.headerKpis, err),
+          });
+        }
+      }
+
+      const loadLog = async (
+        storageKey: string,
+        fetchUrl: string,
+        setter: (d: Record<string, any>) => void
+      ) => {
+        const saved = localStorage.getItem(storageKey);
+        if (saved && !force) {
+          try {
+            const parsed = safeJsonParse<Record<string, any>>(saved);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              if (mounted) setter(parsed);
+              return;
+            }
+          } catch {
+            localStorage.removeItem(storageKey);
+          }
+        }
+        try {
+          const data = await fetchPublicJson<Record<string, any>>(fetchUrl, {
+            forceRefresh: force,
+            validate: (d) => Boolean(d && typeof d === 'object' && !Array.isArray(d)),
+          });
+          if (mounted) setter(data);
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(data));
+          } catch {
+            // ignore quota errors
+          }
+        } catch (err) {
+          nextErrors.push({
+            filePath: fetchUrl,
+            message: formatDataLoadError(fetchUrl, err),
+          });
+        }
+      };
+
+      await Promise.all([
+        loadLog('cement_dispatch_logs', DATA_MANIFEST.operationsLogs.cementDispatch, setDispatchLogs),
+        loadLog('cement_production_logs', DATA_MANIFEST.operationsLogs.productionReport, setProductionLogs),
+        loadLog('cement_stops_logs', DATA_MANIFEST.operationsLogs.departmentStops, setStopsLogs),
+        loadLog('cement_energy_logs', DATA_MANIFEST.operationsLogs.energyConsumption, setEnergyLogs),
+      ]);
+
+      if (mounted) {
+        setAppDataErrors(nextErrors);
+      }
     };
 
-    loadLog('cement_dispatch_logs', '/data/02-5-operations/cement-dispatch-log.json', setDispatchLogs);
-    loadLog('cement_production_logs', '/data/02-5-operations/daily-production-report.json', setProductionLogs);
-    loadLog('cement_stops_logs', '/data/02-5-operations/department-stops-log.json', setStopsLogs);
-    loadLog('cement_energy_logs', '/data/03-energy-review/energy-consumption-log.json', setEnergyLogs);
-  }, []);
+    void loadAllInitial();
+    return () => {
+      mounted = false;
+    };
+  }, [logsReloadTick]);
 
-  // استخراج تمام کلیدهای ماه‌های در دسترس
-  const availableMonthKeys = useMemo(() => {
-    return Array.from(
-      new Set([
-        ...Object.keys(dispatchLogs),
-        ...Object.keys(productionLogs),
-        ...Object.keys(energyLogs),
-      ])
-    ).sort();
-  }, [dispatchLogs, productionLogs, energyLogs]);
-
-  // تنظیم خودکار پیش‌فرض آخرین ماه دیتابیس در صورت موجود بودن
+  // همگام‌سازی خودکار فهرست دوره‌های واقعی با PeriodContext
   useEffect(() => {
-    if (availableMonthKeys.length > 0 && !availableMonthKeys.includes(selectedMonthKey)) {
-      const latest = availableMonthKeys[availableMonthKeys.length - 1];
-      setSelectedMonthKey(latest);
-      const [y] = latest.split('_');
-      setSelectedSeasonYear(y);
-      setSelectedYearOnly(y);
+    const maps = [dispatchLogs, productionLogs, stopsLogs, energyLogs].filter(
+      (m) => m && Object.keys(m).length > 0
+    );
+    if (maps.length > 0) {
+      registerPeriodMaps(maps);
     }
-  }, [availableMonthKeys, selectedMonthKey]);
+  }, [dispatchLogs, productionLogs, stopsLogs, energyLogs, registerPeriodMaps]);
 
-  // استخراج کاملاً داینامیک تمام سال‌ها از دیتابیس
-  const availableYears = useMemo(() => {
-    const years = new Set<string>();
-    availableMonthKeys.forEach((key) => {
-      const [yr] = key.split('_');
-      if (yr) years.add(yr);
-    });
-    return Array.from(years).sort();
-  }, [availableMonthKeys]);
-
-  // فصول تعریف‌شده
-  const SEASONS_CONFIG: Record<string, { label: string; months: string[] }> = {
-    spring: { label: 'بهار', months: ['01', '02', '03'] },
-    summer: { label: 'تابستان', months: ['04', '05', '06'] },
-    autumn: { label: 'پاییز', months: ['07', '08', '09'] },
-    winter: { label: 'زمستان', months: ['10', '11', '12'] },
-  };
-
-  // محاسبه بازه انتخابی برای ارائه به کامپوننت‌های فرزند و هدر
-  const getActivePeriodLabel = (): string => {
-    if (timeFilterMode === 'monthly') {
-      const monthData = dispatchLogs[selectedMonthKey] || productionLogs[selectedMonthKey];
-      const mName = monthData?.monthName || selectedMonthKey.split('_')[1];
-      const y = selectedMonthKey.split('_')[0];
-      return `دوره مالی: ${mName} ${toPersianDigits(y)}`;
-    }
-    if (timeFilterMode === 'seasonal') {
-      return `دوره عملکرد: فصل ${SEASONS_CONFIG[selectedSeason]?.label} ${toPersianDigits(selectedSeasonYear)}`;
-    }
-    return `دوره جامع عملکرد سال مالی ${toPersianDigits(selectedYearOnly)}`;
-  };
+  // عنوان خوانای بازه انتخابی بر اساس ماژول مرکزی تقویم
+  const activePeriodHeaderLabel = formatPeriodDisplayLabel(
+    timeFilterMode,
+    {
+      monthKey: selectedMonthKey,
+      monthNameOverride: monthNameOverrides[selectedMonthKey],
+      seasonYear: selectedSeasonYear,
+      seasonId: selectedSeason,
+      year: selectedYearOnly,
+    },
+    { persianDigits: true, includeModePrefix: true }
+  );
 
   // ۲. مدیریت ویرایش کارت‌های شاخص کلان
   const handleKpiChange = (id: string, field: 'value' | 'subtitle', val: string) => {
@@ -239,156 +246,46 @@ const AppInner: React.FC = () => {
 
   // محاسبه ارقام شاخص‌های کلان به صورت کاملاً پویا از فایل‌های JSON کارخانه
   const calculatedKpis = useMemo(() => {
-    const isQuickRange = filters.quickRange === '7d' || filters.quickRange === '30d';
-
     let totalClinkerTon = 0;
     let totalCementTon = 0;
     let totalElectricityKwh = 0;
     let totalGasNm3 = 0;
     let totalFuelOilLiter = 0;
 
-    const gasCV = (settings as any)?.gasCalorificValue || 8600;
-    const mazutCV = (settings as any)?.mazutCalorificValue || 9600;
+    let daysCount = 0;
 
-    if (isQuickRange) {
-      const daysCount = filters.quickRange === '7d' ? 7 : 30;
+    const gasCV = settings.gasCalorificValue;
+    const mazutCV = settings.mazutCalorificValue;
 
-      const allProdDays: any[] = [];
-      Object.values(productionLogs).forEach((m: any) => {
-        if (m?.days && Array.isArray(m.days)) {
-          allProdDays.push(...m.days);
-        }
-      });
-      allProdDays.sort((a, b) => ((a.jalaliDate || '') > (b.jalaliDate || '') ? 1 : -1));
-      const recentProdDays = allProdDays.slice(-daysCount);
+    activeCalendarKeys.forEach((key) => {
+      const prod = productionLogs[key];
+      const energy = energyLogs[key];
+      if (Array.isArray(energy?.days)) daysCount += energy.days.length;
 
-      const allEnergyDays: any[] = [];
-      Object.values(energyLogs).forEach((m: any) => {
-        if (m?.days && Array.isArray(m.days)) {
-          allEnergyDays.push(...m.days);
-        }
-      });
-      allEnergyDays.sort((a, b) => ((a.jalaliDate || '') > (b.jalaliDate || '') ? 1 : -1));
-      const recentEnergyDays = allEnergyDays.slice(-daysCount);
-
-      recentProdDays.forEach((d) => {
-        totalClinkerTon += d.productionTon?.clinker || 0;
-        totalCementTon += d.productionTon?.cement || 0;
-      });
-
-      recentEnergyDays.forEach((d) => {
-        totalElectricityKwh += d.electricityKwh?.totalPlant || 0;
-        totalGasNm3 += d.fuels?.naturalGasNm3 || 0;
-        totalFuelOilLiter += d.fuels?.fuelOilLiter || 0;
-      });
-    } else if (timeFilterMode === 'monthly') {
-      const prodMonth = productionLogs[selectedMonthKey];
-      const energyMonth = energyLogs[selectedMonthKey];
-
-      totalClinkerTon = prodMonth?.totals?.clinkerTon ?? 0;
-      totalCementTon = prodMonth?.totals?.cementTon ?? 0;
-
-      if (totalClinkerTon === 0 && prodMonth?.days) {
-        prodMonth.days.forEach((d: any) => {
+      if (prod?.totals?.clinkerTon) {
+        totalClinkerTon += prod.totals.clinkerTon;
+        totalCementTon += prod.totals.cementTon || 0;
+      } else if (prod?.days) {
+        prod.days.forEach((d: any) => {
           totalClinkerTon += d.productionTon?.clinker || 0;
           totalCementTon += d.productionTon?.cement || 0;
         });
       }
 
-      totalElectricityKwh = energyMonth?.totalElectricityKwh ?? 0;
-      totalGasNm3 = energyMonth?.totalGasNm3 ?? 0;
-      totalFuelOilLiter = energyMonth?.totalFuelOilLiter ?? 0;
-
-      if (totalElectricityKwh === 0 && energyMonth?.days) {
-        energyMonth.days.forEach((d: any) => {
+      if (energy?.totalElectricityKwh) {
+        totalElectricityKwh += energy.totalElectricityKwh;
+        totalGasNm3 += energy.totalGasNm3 || 0;
+        totalFuelOilLiter += energy.totalFuelOilLiter || 0;
+      } else if (energy?.days) {
+        energy.days.forEach((d: any) => {
           totalElectricityKwh += d.electricityKwh?.totalPlant || 0;
           totalGasNm3 += d.fuels?.naturalGasNm3 || 0;
           totalFuelOilLiter += d.fuels?.fuelOilLiter || 0;
         });
       }
-    } else if (timeFilterMode === 'seasonal') {
-      const seasonMonths = SEASONS_CONFIG[selectedSeason]?.months || [];
-      const targetKeys = seasonMonths.map((m) => `${selectedSeasonYear}_${m}`);
+    });
 
-      targetKeys.forEach((key) => {
-        const prod = productionLogs[key];
-        const energy = energyLogs[key];
-
-        if (prod?.totals?.clinkerTon) {
-          totalClinkerTon += prod.totals.clinkerTon;
-          totalCementTon += prod.totals.cementTon || 0;
-        } else if (prod?.days) {
-          prod.days.forEach((d: any) => {
-            totalClinkerTon += d.productionTon?.clinker || 0;
-            totalCementTon += d.productionTon?.cement || 0;
-          });
-        }
-
-        if (energy?.totalElectricityKwh) {
-          totalElectricityKwh += energy.totalElectricityKwh;
-          totalGasNm3 += energy.totalGasNm3 || 0;
-          totalFuelOilLiter += energy.totalFuelOilLiter || 0;
-        } else if (energy?.days) {
-          energy.days.forEach((d: any) => {
-            totalElectricityKwh += d.electricityKwh?.totalPlant || 0;
-            totalGasNm3 += d.fuels?.naturalGasNm3 || 0;
-            totalFuelOilLiter += d.fuels?.fuelOilLiter || 0;
-          });
-        }
-      });
-    } else if (timeFilterMode === 'yearly') {
-      availableMonthKeys
-        .filter((k) => k.startsWith(selectedYearOnly + '_'))
-        .forEach((key) => {
-          const prod = productionLogs[key];
-          const energy = energyLogs[key];
-
-          if (prod?.totals?.clinkerTon) {
-            totalClinkerTon += prod.totals.clinkerTon;
-            totalCementTon += prod.totals.cementTon || 0;
-          } else if (prod?.days) {
-            prod.days.forEach((d: any) => {
-              totalClinkerTon += d.productionTon?.clinker || 0;
-              totalCementTon += d.productionTon?.cement || 0;
-            });
-          }
-
-          if (energy?.totalElectricityKwh) {
-            totalElectricityKwh += energy.totalElectricityKwh;
-            totalGasNm3 += energy.totalGasNm3 || 0;
-            totalFuelOilLiter += energy.totalFuelOilLiter || 0;
-          } else if (energy?.days) {
-            energy.days.forEach((d: any) => {
-              totalElectricityKwh += d.electricityKwh?.totalPlant || 0;
-              totalGasNm3 += d.fuels?.naturalGasNm3 || 0;
-              totalFuelOilLiter += d.fuels?.fuelOilLiter || 0;
-            });
-          }
-        });
-    }
-
-    // مقداردهی کمکی در صورتی که دیتابیس در ثانیه‌های نخست هنوز لود نشده است
-    if (totalClinkerTon === 0 && totalGasNm3 === 0 && totalElectricityKwh === 0) {
-      if (timeFilterMode === 'monthly') {
-        totalClinkerTon = 36500;
-        totalCementTon = 39000;
-        totalElectricityKwh = 3850000;
-        totalGasNm3 = 3200000;
-        totalFuelOilLiter = 0;
-      } else if (timeFilterMode === 'seasonal') {
-        totalClinkerTon = 110000;
-        totalCementTon = 118000;
-        totalElectricityKwh = 11500000;
-        totalGasNm3 = 9600000;
-        totalFuelOilLiter = 0;
-      } else {
-        totalClinkerTon = 440000;
-        totalCementTon = 470000;
-        totalElectricityKwh = 48000000;
-        totalGasNm3 = 26500000;
-        totalFuelOilLiter = 0;
-      }
-    }
+    // بدون جایگزینی داده ساختگی در صورت نبود رکورد واقعی یا خطای بارگذاری فایل
 
     // فرمول تبدیل انرژی حرارتی به گیگاژول:
     // kcal = (گاز Nm³ * ارزش حرارتی) + (لیتر مازوت * ارزش حرارتی)
@@ -402,6 +299,16 @@ const AppInner: React.FC = () => {
     // برآورد هوای فشرده تولیدی کمپرسورخانه بر اساس مصرف ویژه کارخانه سیمان (~27.2 Nm³ بر تن کلینکر)
     const compressedAirNm3 = Math.round(totalClinkerTon * 27.2);
 
+    const effectiveDays = daysCount > 0 ? daysCount : timeFilterMode === 'monthly' ? 30 : timeFilterMode === 'seasonal' ? 90 : 365;
+    const estimatedDemandKw = Math.round(totalElectricityKwh / (effectiveDays * 24));
+    const maxDemand = settings.maxDemandKw;
+    const thresholdPct = settings.deviationThreshold;
+    const upperLimit = maxDemand * (1 + thresholdPct / 100);
+    const warningLimit = maxDemand * (1 - thresholdPct / 100);
+    const demandAlertStatus: 'normal' | 'warning' | 'critical' =
+      estimatedDemandKw > upperLimit ? 'critical' : estimatedDemandKw >= warningLimit ? 'warning' : 'normal';
+    const demandDeltaPct = maxDemand > 0 ? ((estimatedDemandKw - maxDemand) / maxDemand) * 100 : 0;
+
     return {
       totalClinkerTon,
       totalCementTon,
@@ -411,17 +318,15 @@ const AppInner: React.FC = () => {
       totalFuelOilLiter,
       thermalEnergyGJ,
       compressedAirNm3,
+      estimatedDemandKw,
+      demandAlertStatus,
+      demandDeltaPct,
     };
   }, [
-    filters.quickRange,
     timeFilterMode,
-    selectedMonthKey,
-    selectedSeasonYear,
-    selectedSeason,
-    selectedYearOnly,
+    activeCalendarKeys,
     productionLogs,
     energyLogs,
-    availableMonthKeys,
     settings,
   ]);
 
@@ -435,15 +340,22 @@ const AppInner: React.FC = () => {
         unit: 'GJ',
         subtitle:
           calculatedKpis.totalFuelOilLiter > 0
-            ? `گاز: ${toPersianDigits((calculatedKpis.totalGasNm3 / 1000).toFixed(0))} هزار Nm³ + مازوت`
-            : `معادل ${toPersianDigits((calculatedKpis.thermalEnergyGJ / 1000).toFixed(1))} هزار گیگاژول`,
+            ? `ارزش گاز ${formatPersianNumber(settings.gasCalorificValue)} / مازوت ${formatPersianNumber(settings.mazutCalorificValue)}`
+            : `بر مبنای ارزش حرارتی ${formatPersianNumber(settings.gasCalorificValue)} kcal/Nm³`,
       },
       {
         id: 'electrical_energy',
         title: 'کل مصرف برق',
         value: formatPersianNumber(calculatedKpis.electricityMWh),
         unit: 'MWh',
-        subtitle: `معادل ${formatPersianNumber(Math.round(calculatedKpis.totalElectricityKwh))} kWh`,
+        subtitle: `میانگین بار: ${formatPersianNumber(calculatedKpis.estimatedDemandKw)} / ${formatPersianNumber(settings.maxDemandKw)} kW`,
+        alertStatus: calculatedKpis.demandAlertStatus,
+        alertText:
+          calculatedKpis.demandAlertStatus === 'critical'
+            ? `تجاوز +${toPersianDigits(Math.abs(calculatedKpis.demandDeltaPct).toFixed(1))}٪ (آستانه ±${toPersianDigits(settings.deviationThreshold)}٪)`
+            : calculatedKpis.demandAlertStatus === 'warning'
+            ? `نزدیک به سقف دیماند (آستانه ±${toPersianDigits(settings.deviationThreshold)}٪)`
+            : `دیماند نرمال (آستانه ±${toPersianDigits(settings.deviationThreshold)}٪)`,
       },
       {
         id: 'gas_quota',
@@ -473,7 +385,7 @@ const AppInner: React.FC = () => {
         subtitle: `تولید سیمان: ${formatPersianNumber(Math.round(calculatedKpis.totalCementTon))} تن`,
       },
     ];
-  }, [calculatedKpis]);
+  }, [calculatedKpis, settings.gasCalorificValue, settings.mazutCalorificValue, settings.maxDemandKw, settings.deviationThreshold]);
 
   const activeKpis = isEditMode ? headerKpis : dynamicKpis;
 
@@ -497,37 +409,10 @@ const AppInner: React.FC = () => {
     setUploadStatus('در حال خواندن و اعتبارسنجی داده‌های فایل اکسل...');
 
     try {
-      let year = 1405;
-      let month = 6;
-      let monthName = 'شهریور';
-
-      const fileName = file.name;
-      const monthMap: Record<string, { m: number; name: string }> = {
-        فروردین: { m: 1, name: 'فروردین' },
-        اردیبهشت: { m: 2, name: 'اردیبهشت' },
-        خرداد: { m: 3, name: 'خرداد' },
-        تیر: { m: 4, name: 'تیر' },
-        مرداد: { m: 5, name: 'مرداد' },
-        شهریور: { m: 6, name: 'شهریور' },
-        مهر: { m: 7, name: 'مهر' },
-        آبان: { m: 8, name: 'آبان' },
-        آذر: { m: 9, name: 'آذر' },
-        دی: { m: 10, name: 'دی' },
-        بهمن: { m: 11, name: 'بهمن' },
-        اسفند: { m: 12, name: 'اسفند' },
-      };
-
-      for (const [keyName, meta] of Object.entries(monthMap)) {
-        if (fileName.includes(keyName)) {
-          month = meta.m;
-          monthName = meta.name;
-          break;
-        }
-      }
-
-      if (fileName.includes('1403') || fileName.includes('۱۴۰۳')) year = 1403;
-      if (fileName.includes('1404') || fileName.includes('۱۴۰۴')) year = 1404;
-      if (fileName.includes('1405') || fileName.includes('۱۴۰۵')) year = 1405;
+      const detected = detectJalaliMonthFromFileName(file.name, 1405);
+      const year = detected.year;
+      const month = detected.monthIndex;
+      const monthName = detected.monthName;
 
       const result: MonthDataBundle = await parseCementExcel(file, year, month, monthName);
 
@@ -546,10 +431,12 @@ const AppInner: React.FC = () => {
       localStorage.setItem('cement_stops_logs', JSON.stringify(newStops));
       localStorage.setItem('cement_energy_logs', JSON.stringify(newEnergy));
 
-      setSelectedMonthKey(result.monthKey);
-      setTimeFilterMode('monthly');
+      const uploadedDaysCount = Array.isArray(result.productionData?.days)
+        ? result.productionData.days.length
+        : 30;
+      syncUploadedPeriod(result.monthKey, monthName, uploadedDaysCount);
 
-      setUploadStatus(`گزارش ماه ${monthName} ${year} با موفقیت بارگذاری شد.`);
+      setUploadStatus(`گزارش ماه ${monthName} ${toPersianDigits(year)} با موفقیت بارگذاری شد.`);
       setTimeout(() => setUploadStatus(''), 4500);
     } catch (error) {
       console.error(error);
@@ -575,7 +462,9 @@ const AppInner: React.FC = () => {
       (t.id === '02-organization-context' && currentMainTab === 'context') ||
       (t.id === 'monitoring' && currentMainTab === '04-energy-performance') ||
       (t.id === '04-energy-performance' && currentMainTab === 'monitoring') ||
-      (t.id === '07-google-drive' && currentMainTab === 'google-drive')
+      (t.id === '07-google-drive' && currentMainTab === 'google-drive') ||
+      (t.id === '08-data-hub-archive' && (currentMainTab === 'data-hub' || currentMainTab === '08-data-hub-archive')) ||
+      (t.id === '09-help-guide' && (currentMainTab === 'help' || currentMainTab === '09-help-guide'))
   );
 
   const handlePrevTab = () => {
@@ -648,105 +537,15 @@ const AppInner: React.FC = () => {
           energyObjectivesSubTab={energyObjectivesSubTab}
           onOpenDataset={() => setIsDatasetModalOpen(true)}
           onOpenGoogleDrive={() => setCurrentMainTab('07-google-drive')}
+          onOpenFullHelp={() => setCurrentMainTab('09-help-guide')}
           onSidebarToggle={() => setIsSidebarCollapsed((prev) => !prev)}
         />
 
         {/* نوار ابزار تعاملی: فیلتر زمان، بارگذاری فایل اکسل و کنترل حالت ویرایش */}
         <section className="w-full bg-[var(--color-bg-surface)] border-b border-[var(--color-border)] px-6 py-3 flex flex-wrap items-center justify-between gap-4">
-          {/* سمت راست: فیلتر بازه زمانی چندحالته کاملاً داینامیک */}
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="flex items-center gap-1.5 text-xs text-amber-500 font-bold bg-[var(--color-bg-card)] px-3 py-1.5 rounded-md border border-[var(--color-border)]">
-              <Calendar className="w-4 h-4" />
-              <span>{getActivePeriodLabel()}</span>
-            </div>
-
-            {/* کلیدهای سوئیچ حالت زمانی */}
-            <div className="flex bg-[var(--color-bg-card-subtle)] p-1 rounded-md border border-[var(--color-border)] text-xs">
-              <button
-                onClick={() => setTimeFilterMode('monthly')}
-                className={`px-3 py-1 rounded transition-colors ${
-                  timeFilterMode === 'monthly' ? 'bg-amber-600 text-white font-bold' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                }`}
-              >
-                ماهانه
-              </button>
-              <button
-                onClick={() => setTimeFilterMode('seasonal')}
-                className={`px-3 py-1 rounded transition-colors ${
-                  timeFilterMode === 'seasonal' ? 'bg-amber-600 text-white font-bold' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                }`}
-              >
-                فصلی
-              </button>
-              <button
-                onClick={() => setTimeFilterMode('yearly')}
-                className={`px-3 py-1 rounded transition-colors ${
-                  timeFilterMode === 'yearly' ? 'bg-amber-600 text-white font-bold' : 'text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]'
-                }`}
-              >
-                سالانه
-              </button>
-            </div>
-
-            {/* کنترل‌های وابسته به نوع فیلتر (برگرفته از دیتابیس) */}
-            {timeFilterMode === 'monthly' && (
-              <select
-                value={selectedMonthKey}
-                onChange={(e) => setSelectedMonthKey(e.target.value)}
-                className="bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded-md px-3 py-1.5 text-xs text-[var(--color-text-primary)] focus:outline-none focus:border-amber-500 font-mono"
-              >
-                {availableMonthKeys.map((key) => {
-                  const mData = dispatchLogs[key] || productionLogs[key];
-                  const title = mData?.monthName ? `${mData.monthName} ${key.split('_')[0]}` : key;
-                  return (
-                    <option key={key} value={key}>
-                      ماه {title}
-                    </option>
-                  );
-                })}
-              </select>
-            )}
-
-            {timeFilterMode === 'seasonal' && (
-              <div className="flex items-center gap-2">
-                <select
-                  value={selectedSeasonYear}
-                  onChange={(e) => setSelectedSeasonYear(e.target.value)}
-                  className="bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded px-2.5 py-1 text-xs text-[var(--color-text-primary)] font-mono"
-                >
-                  {availableYears.map((yr) => (
-                    <option key={yr} value={yr}>
-                      سال {toPersianDigits(yr)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  value={selectedSeason}
-                  onChange={(e) => setSelectedSeason(e.target.value)}
-                  className="bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded px-2.5 py-1 text-xs text-[var(--color-text-primary)]"
-                >
-                  {Object.entries(SEASONS_CONFIG).map(([k, s]) => (
-                    <option key={k} value={k}>
-                      {s.label}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {timeFilterMode === 'yearly' && (
-              <select
-                value={selectedYearOnly}
-                onChange={(e) => setSelectedYearOnly(e.target.value)}
-                className="bg-[var(--color-bg-card)] border border-[var(--color-border)] rounded px-3 py-1 text-xs text-[var(--color-text-primary)] font-mono"
-              >
-                {availableYears.map((yr) => (
-                  <option key={yr} value={yr}>
-                    عملکرد کامل سال {toPersianDigits(yr)}
-                  </option>
-                ))}
-              </select>
-            )}
+          {/* سمت راست: انتخابگر یکپارچه بازه زمانی متصل به تقویم مرکزی */}
+          <div className="flex items-center gap-3 flex-wrap" title={activePeriodHeaderLabel}>
+            <PeriodSelector showModeToggle showStepButtons />
           </div>
 
           {/* سمت چپ: دکمه‌های آپلود اکسل و حالت ویرایش */}
@@ -768,9 +567,13 @@ const AppInner: React.FC = () => {
 
             <button
               onClick={() => fileInputRef.current?.click()}
-              disabled={isUploading}
-              className="bg-[var(--color-bg-card)] hover:bg-[var(--color-bg-hover)] text-[var(--color-text-primary)] border border-[var(--color-border)] text-xs px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors"
-              title="آپلود فایل اکسل روزانه ماه جدید"
+              disabled={isUploading || isReadOnly}
+              className="bg-[var(--color-bg-card)] hover:bg-[var(--color-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed text-[var(--color-text-primary)] border border-[var(--color-border)] text-xs px-3 py-1.5 rounded-md flex items-center gap-1.5 transition-colors cursor-pointer"
+              title={
+                isReadOnly
+                  ? 'آپلود در حالت قفل ممیزی یا نقش ممیز (فقط‌خواندنی) غیرفعال است'
+                  : 'آپلود فایل اکسل روزانه ماه جدید'
+              }
             >
               <Upload className="w-3.5 h-3.5 text-cyan-500" />
               <span>{isUploading ? 'در حال خواندن اکسل...' : 'بارگذاری فایل اکسل'}</span>
@@ -778,22 +581,47 @@ const AppInner: React.FC = () => {
 
             <button
               onClick={() => {
+                if (isReadOnly) return;
                 if (!isEditMode) {
                   setHeaderKpis(dynamicKpis);
                 }
                 setIsEditMode(!isEditMode);
               }}
-              className={`text-xs px-3.5 py-1.5 rounded-md border flex items-center gap-1.5 transition-all shadow-sm ${
+              disabled={isReadOnly}
+              className={`text-xs px-3.5 py-1.5 rounded-md border flex items-center gap-1.5 transition-all shadow-sm disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${
                 isEditMode
                   ? 'bg-amber-600 border-amber-500 text-white font-bold ring-2 ring-amber-500/30'
                   : 'bg-[var(--color-bg-card)] border-[var(--color-border)] text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]'
               }`}
+              title={
+                isReadOnly
+                  ? 'ویرایش در حالت قفل ممیزی یا نقش ممیز (فقط‌خواندنی) غیرفعال است'
+                  : 'فعال‌سازی حالت ویرایش کارت‌ها'
+              }
             >
               {isEditMode ? <Check className="w-3.5 h-3.5" /> : <Edit3 className="w-3.5 h-3.5 text-amber-500" />}
               <span>{isEditMode ? 'ذخیره ویرایش' : 'حالت ویرایش'}</span>
             </button>
           </div>
         </section>
+
+        {/* نمایش شفاف خطاهای بارگذاری فایل‌های JSON از public/ */}
+        {(dataErrors.length > 0 || appDataErrors.length > 0) && (
+          <div className="px-6 pt-3">
+            <DataErrorBanner
+              title="برخی از فایل‌های JSON داشبورد بارگذاری نشدند یا نامعتبر هستند"
+              errors={[
+                ...dataErrors.map((e) => ({ filePath: e.filePath, message: e.message })),
+                ...appDataErrors,
+              ]}
+              onRetry={() => {
+                clearPublicJsonCache();
+                setLogsReloadTick((prev) => prev + 1);
+                void refreshData();
+              }}
+            />
+          </div>
+        )}
 
         {/* بخش کارت‌های شاخص کلان (۵ باکس بالای صفحه با ارقام داینامیک متصل به دیتابیس) - فقط در تب داشبورد کلان */}
         {currentMainTab === 'executive' && (
@@ -805,14 +633,9 @@ const AppInner: React.FC = () => {
                   <Activity className="w-4 h-4 text-amber-500" />
                   <span>شاخص‌های کلان پایش انرژی و تولید کارخانه سیمان</span>
                 </div>
-                <span className="text-[10px] font-mono font-bold text-[var(--color-primary)] bg-[var(--color-primary-bg)] px-2.5 py-0.5 rounded-md border border-[var(--color-primary-border)]">
-                  {getActivePeriodLabel()}
+                <span className="text-[10px] font-bold text-[var(--color-primary)] bg-[var(--color-primary-bg)] px-2.5 py-0.5 rounded-md border border-[var(--color-primary-border)]">
+                  {activePeriodHeaderLabel}
                 </span>
-                {filters.quickRange && (
-                  <span className="text-[10px] font-mono text-cyan-500 bg-cyan-500/10 px-2 py-0.5 rounded border border-cyan-500/30">
-                    بازه: {filters.quickRange === '7d' ? '۷ روز اخیر' : filters.quickRange === '30d' ? '۳۰ روز اخیر' : 'کل دوره'}
-                  </span>
-                )}
               </div>
 
               <button
@@ -874,7 +697,23 @@ const AppInner: React.FC = () => {
                           placeholder="توضیح تکمیلی"
                         />
                       ) : (
-                        <span className="text-[10px] text-[var(--color-text-muted)] truncate block">{kpi.subtitle}</span>
+                        <>
+                          <span className="text-[10px] text-[var(--color-text-muted)] truncate block">{kpi.subtitle}</span>
+                          {kpi.alertText && (
+                            <span
+                              className={`text-[10px] font-bold block mt-0.5 truncate ${
+                                kpi.alertStatus === 'critical'
+                                  ? 'text-rose-500'
+                                  : kpi.alertStatus === 'warning'
+                                  ? 'text-amber-500'
+                                  : 'text-emerald-500'
+                              }`}
+                              title={kpi.alertText}
+                            >
+                              {kpi.alertText}
+                            </span>
+                          )}
+                        </>
                       )}
                     </div>
                   </div>
@@ -887,7 +726,30 @@ const AppInner: React.FC = () => {
         {/* ناحیه نمایش صفحات با پهنای کامل */}
         <main className="enms-main-content w-full flex-1 overflow-y-auto">
           {/* صفحه ۱: داشبورد کلان شاخص‌های مصرف و تولید */}
-          {currentMainTab === 'executive' && <ExecutiveDashboard />}
+          {currentMainTab === 'executive' && (
+            <ExecutiveDashboard
+              onNavigate={({ mainTab, subTab }) => {
+                setCurrentMainTab(mainTab);
+                if (!subTab) return;
+                if (mainTab === '02-organization-context' || mainTab === 'context') {
+                  setContextSubTab(subTab as ContextSubTabId);
+                } else if (mainTab === '02-5-operations' || mainTab === 'operations') {
+                  setOperationsSubTab(subTab as OperationsSubTabId);
+                } else if (mainTab === '03-energy-review' || mainTab === 'energy-review') {
+                  setEnergyReviewSubTab(subTab as EnergyReviewSubTabId);
+                } else if (mainTab === '04-energy-performance' || mainTab === 'monitoring') {
+                  setMonitoringSubTab(subTab as MonitoringSubTabId);
+                } else if (mainTab === '05-energy-committee' || mainTab === 'energy-committee') {
+                  setCommitteeSubTab(subTab as CommitteeSubTabId);
+                } else if (
+                  mainTab === '06-energy-objectives-projects' ||
+                  mainTab === 'energy-objectives'
+                ) {
+                  setEnergyObjectivesSubTab(subTab as EnergyObjectivesSubTabId);
+                }
+              }}
+            />
+          )}
 
           {/* صفحه ۲: بافت سازمان و دامنه کاربرد سیستم (بند ۴ ایزو ۵۰۰۰۱) */}
           {(currentMainTab === 'context' || currentMainTab === '02-organization-context') && (
@@ -910,7 +772,14 @@ const AppInner: React.FC = () => {
 
           {/* صفحه ۴: پایش جامع عملکرد انرژی و تولید (بند ۹.۱ ایزو ۵۰۰۰۱) */}
           {(currentMainTab === 'monitoring' || currentMainTab === '04-energy-performance') && (
-            <EnergyPerformance activeSubTab={monitoringSubTab} onSubTabChange={setMonitoringSubTab} />
+            <EnergyPerformance
+              activeSubTab={monitoringSubTab}
+              onSubTabChange={setMonitoringSubTab}
+              onNavigateToOperations={(subTab) => {
+                setOperationsSubTab(subTab);
+                setCurrentMainTab('02-5-operations');
+              }}
+            />
           )}
 
           {/* صفحه ۵: کمیته عالی انرژی (بند ۵.۳ و ۹.۳ ایزو ۵۰۰۰۱) */}
@@ -926,6 +795,74 @@ const AppInner: React.FC = () => {
           {/* صفحه ۷: مدیریت اسناد ابری و یکپارچه‌سازی Google Drive */}
           {(currentMainTab === 'google-drive' || currentMainTab === '07-google-drive') && (
             <GoogleDriveTab />
+          )}
+
+          {/* صفحه ۸: مرکز ورود داده و آرشیو نسخه‌دار */}
+          {(currentMainTab === 'data-hub' || currentMainTab === '08-data-hub-archive') && (
+            <DataHubArchiveTab
+              onDataApplied={({ targetKey, syncedPeriodKey }) => {
+                if (
+                  targetKey === 'cement-excel-bundle' ||
+                  targetKey.startsWith('ops-')
+                ) {
+                  const syncLog = async (
+                    storageKey: string,
+                    fetchUrl: string,
+                    setter: (d: Record<string, any>) => void
+                  ) => {
+                    try {
+                      const raw = localStorage.getItem(storageKey);
+                      if (raw) {
+                        const parsed = safeJsonParse<Record<string, any>>(raw);
+                        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                          setter(parsed);
+                          return;
+                        }
+                      }
+                    } catch {
+                      // ignore invalid cached log
+                    }
+                    try {
+                      const fresh = await fetchPublicJson<Record<string, any>>(fetchUrl, {
+                        forceRefresh: true,
+                        validate: (d) => Boolean(d && typeof d === 'object' && !Array.isArray(d)),
+                      });
+                      setter(fresh);
+                    } catch {
+                      // surfaced by DataHub status table
+                    }
+                  };
+
+                  void syncLog('cement_dispatch_logs', DATA_MANIFEST.operationsLogs.cementDispatch, setDispatchLogs);
+                  void syncLog('cement_production_logs', DATA_MANIFEST.operationsLogs.productionReport, setProductionLogs);
+                  void syncLog('cement_stops_logs', DATA_MANIFEST.operationsLogs.departmentStops, setStopsLogs);
+                  void syncLog('cement_energy_logs', DATA_MANIFEST.operationsLogs.energyConsumption, setEnergyLogs);
+                  if (syncedPeriodKey && /^\d{4}_\d{2}$/.test(syncedPeriodKey)) {
+                    syncUploadedPeriod(syncedPeriodKey);
+                  }
+                } else if (targetKey === 'config-header-kpis') {
+                  try {
+                    const raw = localStorage.getItem('enms_header_kpis');
+                    if (raw) {
+                      const parsed = safeJsonParse<HeaderKpiItem[]>(raw);
+                      if (Array.isArray(parsed)) setHeaderKpis(parsed);
+                    } else {
+                      void fetchPublicJson<HeaderKpiItem[]>(DATA_MANIFEST.config.headerKpis, {
+                        forceRefresh: true,
+                        validate: (d) => Array.isArray(d),
+                      }).then(setHeaderKpis).catch(() => {});
+                    }
+                  } catch {
+                    // ignore
+                  }
+                }
+                void refreshData();
+              }}
+            />
+          )}
+
+          {(currentMainTab === 'help' || currentMainTab === '09-help-guide') && (
+            <HelpGuideTab onNavigateTab={(tabId) => setCurrentMainTab(tabId)} />
           )}
         </main>
 
@@ -995,7 +932,7 @@ const AppInner: React.FC = () => {
       <DatasetViewerModal
         isOpen={isDatasetModalOpen}
         onClose={() => setIsDatasetModalOpen(false)}
-        dataset={fullDataset.energyPerformance.length > 0 ? fullDataset : masterDataset}
+        dataset={fullDataset}
         theme={settings.theme === 'light' ? 'light' : 'dark'}
       />
     </div>
@@ -1006,9 +943,11 @@ export default function App() {
   return (
     <AppSettingsProvider>
       <DataProvider>
-        <AIProvider>
-          <AppInner />
-        </AIProvider>
+        <PeriodProvider>
+          <AIProvider>
+            <AppInner />
+          </AIProvider>
+        </PeriodProvider>
       </DataProvider>
     </AppSettingsProvider>
   );

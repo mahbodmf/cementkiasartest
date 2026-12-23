@@ -1,7 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { DailyProductionRecord, DepartmentFilterMode, ProductionTargets } from '../types';
 import { toPersianDigits } from '../../../../../utils/persianUtils';
-import { TrendingUp, Flame, Zap, Hammer, Factory } from 'lucide-react';
+import { TrendingUp, Flame, Zap, Hammer, Factory, AlertOctagon, Crosshair } from 'lucide-react';
 
 interface ProductionSecTrendChartProps {
   records: DailyProductionRecord[];
@@ -34,6 +34,7 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
 }) => {
   const [selectedMetric, setSelectedMetric] = useState<ChartMetricKey>('kilnThermal');
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [pinnedIdx, setPinnedIdx] = useState<number | null>(null);
 
   const metricsConfig = useMemo<Record<ChartMetricKey, MetricConfig>>(
     () => ({
@@ -86,39 +87,53 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
     [targets]
   );
 
-  // همگام‌سازی خودکار متریک نمودار با تب دپارتمان انتخابی کاربر
   React.useEffect(() => {
     if (activeDept === 'crusher') setSelectedMetric('crusher');
     else if (activeDept === 'rawMill') setSelectedMetric('rawMill');
     else if (activeDept === 'cementMill') setSelectedMetric('cementMill');
     else if (activeDept === 'kiln' && selectedMetric !== 'kilnElec') setSelectedMetric('kilnThermal');
-  }, [activeDept]);
+    setPinnedIdx(null);
+    setHoveredIdx(null);
+  }, [activeDept, selectedMetric]);
 
   const currentMetric = metricsConfig[selectedMetric];
 
   const chartPoints = useMemo(() => {
     return records
-      .map((r) => ({
+      .map((r, originalIdx) => ({
+        chartIdx: originalIdx,
         dayNumber: r.dayNumber,
         jalaliDate: r.jalaliDate,
         value: currentMetric.extractValue(r),
       }))
-      .filter((pt) => pt.value > 0);
+      .filter((pt) => pt.value > 0)
+      .map((pt, idx) => ({ ...pt, chartIdx: idx }));
   }, [records, currentMetric]);
+
+  const outOfLimitPoints = useMemo(() => {
+    const target = currentMetric.target;
+    return chartPoints
+      .filter((pt) => pt.value > target)
+      .map((pt) => {
+        const diff = pt.value - target;
+        const pct = target > 0 ? (diff / target) * 100 : 0;
+        return { ...pt, diff, pct };
+      });
+  }, [chartPoints, currentMetric.target]);
 
   const stats = useMemo(() => {
     if (chartPoints.length === 0) {
-      return { min: 0, max: currentMetric.target * 1.2, avg: 0, compliantCount: 0 };
+      return { min: 0, max: currentMetric.target * 1.2, avg: 0, compliantCount: 0, maxDeviation: 0 };
     }
     const vals = chartPoints.map((p) => p.value);
     const maxVal = Math.max(...vals, currentMetric.target * 1.15);
     const minVal = Math.min(...vals, currentMetric.target * 0.85) * 0.9;
     const avgVal = vals.reduce((a, b) => a + b, 0) / vals.length;
     const compliantCount = vals.filter((v) => v <= currentMetric.target).length;
-    return { min: minVal, max: maxVal, avg: avgVal, compliantCount };
-  }, [chartPoints, currentMetric]);
+    const maxDeviation = outOfLimitPoints.reduce((m, p) => Math.max(m, p.diff), 0);
+    return { min: minVal, max: maxVal, avg: avgVal, compliantCount, maxDeviation };
+  }, [chartPoints, currentMetric, outOfLimitPoints]);
 
-  // ابعاد بوم SVG
   const width = 960;
   const height = 270;
   const padLeft = 58;
@@ -139,6 +154,7 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
   };
 
   const targetY = getY(currentMetric.target);
+  const activeIdx = hoveredIdx !== null ? hoveredIdx : pinnedIdx;
 
   const polylinePoints = chartPoints
     .map((pt, idx) => `${getX(idx)},${getY(pt.value)}`)
@@ -162,7 +178,6 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
           </div>
         </div>
 
-        {/* دکمه‌های انتخاب شاخص‌های ۵گانه */}
         <div className="flex items-center gap-1.5 flex-wrap">
           {(Object.values(metricsConfig) as MetricConfig[]).map((m) => {
             const isActive = selectedMetric === m.key;
@@ -226,8 +241,8 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
         <div className="p-2.5 rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] flex items-center justify-between">
           <span className="text-[var(--color-text-muted)]">نقطه بازرسی فعال:</span>
           <strong className="font-mono tabular-nums text-[var(--color-text-primary)]">
-            {hoveredIdx !== null && chartPoints[hoveredIdx]
-              ? `روز ${toPersianDigits(chartPoints[hoveredIdx].dayNumber)}: ${toPersianDigits(chartPoints[hoveredIdx].value.toFixed(2))}`
+            {activeIdx !== null && chartPoints[activeIdx]
+              ? `روز ${toPersianDigits(chartPoints[activeIdx].dayNumber)}: ${toPersianDigits(chartPoints[activeIdx].value.toFixed(2))}`
               : chartPoints.length > 0
               ? 'نشانگر را روی نقاط ببرید'
               : '—'}
@@ -245,7 +260,6 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
       ) : (
         <div className="w-full overflow-x-auto rounded-xl bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)] p-3">
           <svg viewBox={`0 0 ${width} ${height}`} className="w-full min-w-[680px] h-auto select-none">
-            {/* خطوط راهنمای افقی محور Y */}
             {[0, 0.25, 0.5, 0.75, 1].map((ratio, i) => {
               const val = stats.min + ratio * (stats.max - stats.min);
               const y = getY(val);
@@ -274,7 +288,6 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
               );
             })}
 
-            {/* ناحیه مجاز زیر خط هدف (سبز ملایم) */}
             <rect
               x={padLeft}
               y={targetY}
@@ -284,7 +297,6 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
               opacity="0.06"
             />
 
-            {/* خط هدف مصوب مرحله اول (Target Benchmark Line) */}
             <line
               x1={padLeft}
               y1={targetY}
@@ -314,7 +326,6 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
               هدف {revisionCode || 'مرجع'}: {toPersianDigits(currentMetric.target)}
             </text>
 
-            {/* خط روند مقادیر واقعی */}
             <polyline
               fill="none"
               stroke={currentMetric.color}
@@ -324,24 +335,23 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
               points={polylinePoints}
             />
 
-            {/* نقاط داده و برچسب‌های روزانه */}
             {chartPoints.map((pt, idx) => {
               const cx = getX(idx);
               const cy = getY(pt.value);
               const isCompliant = pt.value <= currentMetric.target;
-              const isHovered = hoveredIdx === idx;
+              const isHighlighted = activeIdx === idx;
               const labelStep = chartPoints.length > 35 ? Math.ceil(chartPoints.length / 25) : 1;
-              const showXLabel = idx % labelStep === 0 || idx === chartPoints.length - 1 || isHovered;
+              const showXLabel = idx % labelStep === 0 || idx === chartPoints.length - 1 || isHighlighted;
 
               return (
                 <g
                   key={`${pt.jalaliDate || pt.dayNumber}-${idx}`}
                   onMouseEnter={() => setHoveredIdx(idx)}
                   onMouseLeave={() => setHoveredIdx(null)}
+                  onClick={() => setPinnedIdx((prev) => (prev === idx ? null : idx))}
                   className="cursor-pointer"
                 >
-                  {/* خط راهنمای عمودی هنگام هاور */}
-                  {isHovered && (
+                  {isHighlighted && (
                     <line
                       x1={cx}
                       y1={padTop}
@@ -353,33 +363,30 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
                     />
                   )}
 
-                  {/* دایره نقطه داده (سبز برای انطباق، قرمز برای انحراف) */}
                   <circle
                     cx={cx}
                     cy={cy}
-                    r={isHovered ? 6 : 4}
+                    r={isHighlighted ? 6.5 : 4}
                     fill={isCompliant ? '#10b981' : '#f43f5e'}
-                    stroke="var(--color-bg-surface)"
-                    strokeWidth="1.5"
+                    stroke={pinnedIdx === idx ? '#f59e0b' : 'var(--color-bg-surface)'}
+                    strokeWidth={pinnedIdx === idx ? 2.5 : 1.5}
                   />
 
-                  {/* برچسب شماره روز روی محور X */}
                   {showXLabel && (
                     <text
                       x={cx}
                       y={height - 12}
                       textAnchor="middle"
-                      fill={isHovered ? 'var(--color-primary)' : 'var(--color-text-muted)'}
+                      fill={isHighlighted ? 'var(--color-primary)' : 'var(--color-text-muted)'}
                       fontSize="9.5"
-                      fontWeight={isHovered ? 'bold' : 'normal'}
+                      fontWeight={isHighlighted ? 'bold' : 'normal'}
                       fontFamily="monospace"
                     >
                       {toPersianDigits(pt.dayNumber)}
                     </text>
                   )}
 
-                  {/* تولتیپ روی نقطه فعال */}
-                  {isHovered && (
+                  {isHighlighted && (
                     <g transform={`translate(${Math.min(width - 135, Math.max(padLeft, cx - 55))}, ${Math.max(6, cy - 36)})`}>
                       <rect
                         width="115"
@@ -408,6 +415,94 @@ export const ProductionSecTrendChart: React.FC<ProductionSecTrendChartProps> = (
           </svg>
         </div>
       )}
+
+      {/* پنل گزارش نقاط خارج از حد هدف در بازه انتخابی */}
+      <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-bg-card-subtle)] p-3.5 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertOctagon className="w-4 h-4 text-rose-500" />
+            <span className="text-xs font-bold text-[var(--color-text-primary)]">
+              نقاط خارج از حد هدف ({periodTitle}) — {currentMetric.label.split(' - ')[0]}
+            </span>
+            <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-rose-500/10 text-rose-500 border border-rose-500/25">
+              {toPersianDigits(outOfLimitPoints.length)} از {toPersianDigits(chartPoints.length)} نقطه
+            </span>
+          </div>
+
+          {outOfLimitPoints.length > 0 && (
+            <div className="text-[11px] text-[var(--color-text-muted)] font-mono">
+              بیشینه انحراف: +{toPersianDigits(stats.maxDeviation.toFixed(2))} {currentMetric.unit}
+            </div>
+          )}
+        </div>
+
+        {outOfLimitPoints.length === 0 ? (
+          <div className="text-xs text-emerald-500 py-2">
+            در بازه انتخابی ({periodTitle}) هیچ نقطه‌ای از حد هدف ({toPersianDigits(currentMetric.target)} {currentMetric.unit}) فراتر نرفته است.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                  <th className="py-2 px-2 text-right font-semibold">روز</th>
+                  <th className="py-2 px-2 text-right font-semibold">تاریخ شمسی</th>
+                  <th className="py-2 px-2 text-right font-semibold">مقدار ثبت‌شده</th>
+                  <th className="py-2 px-2 text-right font-semibold">حد هدف</th>
+                  <th className="py-2 px-2 text-right font-semibold">انحراف مطلق</th>
+                  <th className="py-2 px-2 text-right font-semibold">درصد انحراف</th>
+                  <th className="py-2 px-2 text-center font-semibold">نمایش روی نمودار</th>
+                </tr>
+              </thead>
+              <tbody>
+                {outOfLimitPoints.map((pt) => {
+                  const isPinned = pinnedIdx === pt.chartIdx;
+                  return (
+                    <tr
+                      key={`${pt.jalaliDate || pt.dayNumber}-${pt.chartIdx}`}
+                      onClick={() => setPinnedIdx((prev) => (prev === pt.chartIdx ? null : pt.chartIdx))}
+                      className={`border-b border-[var(--color-border)]/60 cursor-pointer transition-colors ${
+                        isPinned ? 'bg-amber-500/10' : 'hover:bg-[var(--color-bg-surface)]/70'
+                      }`}
+                    >
+                      <td className="py-2 px-2 font-mono font-bold text-[var(--color-text-primary)]">
+                        {toPersianDigits(pt.dayNumber)}
+                      </td>
+                      <td className="py-2 px-2 font-mono text-[var(--color-text-secondary)]">
+                        {pt.jalaliDate ? toPersianDigits(pt.jalaliDate) : '—'}
+                      </td>
+                      <td className="py-2 px-2 font-mono font-bold text-rose-500">
+                        {toPersianDigits(pt.value.toFixed(2))} {currentMetric.unit}
+                      </td>
+                      <td className="py-2 px-2 font-mono text-emerald-500">
+                        {toPersianDigits(currentMetric.target.toFixed(2))} {currentMetric.unit}
+                      </td>
+                      <td className="py-2 px-2 font-mono text-rose-500">
+                        +{toPersianDigits(pt.diff.toFixed(2))} {currentMetric.unit}
+                      </td>
+                      <td className="py-2 px-2 font-mono text-amber-500">
+                        +{toPersianDigits(pt.pct.toFixed(1))}٪
+                      </td>
+                      <td className="py-2 px-2 text-center">
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] border ${
+                            isPinned
+                              ? 'border-amber-500 text-amber-500 bg-amber-500/10 font-bold'
+                              : 'border-[var(--color-border)] text-[var(--color-text-muted)]'
+                          }`}
+                        >
+                          <Crosshair className="w-3 h-3" />
+                          {isPinned ? 'فعال' : 'انتخاب'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

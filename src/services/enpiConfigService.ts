@@ -8,10 +8,14 @@ import {
   TargetRevision,
 } from '../tabs/04-energy-performance/subtabs/enpis/enpiCalculations';
 import { getDaysInJalaliMonth } from './calendar/jalaliEngine';
-import { safeFetchPublicJson } from './configService';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from './dataManifest';
 import { safeJsonParse } from '../utils/securityUtils';
 
-export const ENPI_CONFIG_URL = '/data/04-energy-performance/enpi-config.json';
+export const ENPI_CONFIG_URL = DATA_MANIFEST.energyPerformance.enpiConfig;
 export const ENPI_CONFIG_STORAGE_KEY = 'enms_enpi_config_v1';
 export const ENPI_CONFIG_CUSTOM_FLAG_KEY = 'enms_enpi_config_custom_v1';
 export const ENPI_CONFIG_UPDATED_EVENT = 'enms:enpi-config-updated';
@@ -514,13 +518,18 @@ export function readStoredEnpiConfig(): EnpiConfig | null {
  * با حفظ تاریخچه نسخه‌های ثبت‌شده در localStorage
  */
 export async function loadEnpiConfig(forceServer = false): Promise<EnpiConfig> {
-  const fileConfig = await safeFetchPublicJson<EnpiConfig>(
-    ENPI_CONFIG_URL,
-    DEFAULT_ENPI_CONFIG,
-    { forceRefresh: forceServer }
-  );
+  const fileConfig = await fetchPublicJson<EnpiConfig>(ENPI_CONFIG_URL, {
+    forceRefresh: forceServer,
+    validate: (d) =>
+      Boolean(
+        d &&
+          typeof d === 'object' &&
+          (Array.isArray((d as EnpiConfig).targetRevisions) ||
+            Array.isArray((d as EnpiConfig).stage1DepartmentTargets))
+      ),
+  });
 
-  const normalizedFileConfig = normalizeEnpiConfig(DEFAULT_ENPI_CONFIG, fileConfig);
+  const normalizedFileConfig = normalizeEnpiConfig(fileConfig);
 
   if (!forceServer && hasCustomEnpiConfigOverride()) {
     const storedOverride = readStoredEnpiConfig();
@@ -630,14 +639,20 @@ export function useEnpiConfig() {
   );
   const [isCustomized, setIsCustomized] = useState<boolean>(() => hasCustomEnpiConfigOverride());
   const [isLoadingConfig, setIsLoadingConfig] = useState<boolean>(true);
+  const [configError, setConfigError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
+    setConfigError(null);
     loadEnpiConfig()
       .then((loaded) => {
         if (!mounted) return;
         setConfig(loaded);
         setIsCustomized(hasCustomEnpiConfigOverride());
+      })
+      .catch((err) => {
+        if (!mounted) return;
+        setConfigError(formatDataLoadError(ENPI_CONFIG_URL, err));
       })
       .finally(() => {
         if (mounted) setIsLoadingConfig(false);
@@ -709,6 +724,7 @@ export function useEnpiConfig() {
     targets,
     isCustomized,
     isLoadingConfig,
+    configError,
     createRevision,
     importArchiveJson,
     resetToDefaultFile,

@@ -33,6 +33,13 @@ import { VariablesView } from './subtabs/06-variables';
 import { EfficiencyOpportunitiesView } from './subtabs/07-efficiency-opportunities';
 import { CompetencePersonsView } from './subtabs/08-competence-persons';
 
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../services/dataManifest';
+import { DataErrorBanner, DataErrorItem } from '../../components/common/DataErrorBanner';
+
 interface EnergyReviewLayoutProps {
   activeSubSection?: EnergyReviewSubTabId;
   activeSubTab?: EnergyReviewSubTabId;
@@ -43,29 +50,11 @@ const DATA_VERSION_KEY = 'enms_energy_review_version';
 const CURRENT_DATA_VERSION = 'v5_relevant_variables_iso50001';
 
 const DATA_URLS = {
-  advanced: '/data/03-energy-review/energy-review-advanced.json',
-  departmentsEquipment: '/data/03-energy-review/departments-equipment.json',
-  seuInventory: '/data/03-energy-review/seu-inventory.json',
-  actionPlans: '/data/03-energy-review/action-plans.json',
-  relevantVariables: '/data/03-energy-review/relevant-variables.json',
-};
-
-const safeFetchJson = async <T,>(url: string, fallback: T): Promise<T> => {
-  try {
-    const res = await fetch(url);
-    if (!res.ok) return fallback;
-    const contentType = res.headers.get('content-type') || '';
-    if (!contentType.includes('json') && !contentType.includes('text/plain')) {
-      return fallback;
-    }
-    const text = await res.text();
-    if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) {
-      return fallback;
-    }
-    return JSON.parse(text) as T;
-  } catch {
-    return fallback;
-  }
+  advanced: DATA_MANIFEST.energyReview.advanced,
+  departmentsEquipment: DATA_MANIFEST.energyReview.departmentsEquipment,
+  seuInventory: DATA_MANIFEST.energyReview.seuInventory,
+  actionPlans: DATA_MANIFEST.energyReview.actionPlans,
+  relevantVariables: DATA_MANIFEST.energyReview.relevantVariables,
 };
 
 export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
@@ -82,19 +71,23 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
   const [relevantVariables, setRelevantVariables] = useState<RelevantVariableItem[]>([]);
   
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [loadErrors, setLoadErrors] = useState<DataErrorItem[]>([]);
+  const [reloadTick, setReloadTick] = useState<number>(0);
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [saveToast, setSaveToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let isMounted = true;
+    const force = reloadTick > 0;
 
     const fetchAllEnergyReviewData = async () => {
+      const nextErrors: DataErrorItem[] = [];
       try {
         const savedVersion = localStorage.getItem(DATA_VERSION_KEY);
         const stored = localStorage.getItem(STORAGE_KEY);
 
-        if (savedVersion === CURRENT_DATA_VERSION && stored) {
+        if (!force && savedVersion === CURRENT_DATA_VERSION && stored) {
           try {
             const parsed: EnergyReviewAdvancedData = JSON.parse(stored);
             if (parsed && (parsed.keyPersonnel || parsed.energyBreakdown || parsed.productionEnergyForecast)) {
@@ -105,42 +98,72 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
                 }
               }
             }
-          } catch (e) {
-            console.warn('Could not parse stored data:', e);
+          } catch {
+            localStorage.removeItem(STORAGE_KEY);
           }
         }
 
-        // واکشی موازی و کاملاً امن تمامی فایل‌های JSON با safeFetchJson
-        const [advData, deptsData, seusData, actsData, varsData] = await Promise.all([
-          safeFetchJson<EnergyReviewAdvancedData | null>(DATA_URLS.advanced, null),
-          safeFetchJson<DepartmentGroupWithEquipments[]>(DATA_URLS.departmentsEquipment, []),
-          safeFetchJson<any>(DATA_URLS.seuInventory, []),
-          safeFetchJson<any>(DATA_URLS.actionPlans, []),
-          safeFetchJson<any>(DATA_URLS.relevantVariables, []),
+        // واکشی موازی و سخت‌گیرانه تمامی فایل‌های JSON از مانیفست
+        const [advRes, deptsRes, seusRes, actsRes, varsRes] = await Promise.allSettled([
+          fetchPublicJson<EnergyReviewAdvancedData>(DATA_URLS.advanced, { forceRefresh: force }),
+          fetchPublicJson<DepartmentGroupWithEquipments[]>(DATA_URLS.departmentsEquipment, { forceRefresh: force }),
+          fetchPublicJson<any>(DATA_URLS.seuInventory, { forceRefresh: force }),
+          fetchPublicJson<any>(DATA_URLS.actionPlans, { forceRefresh: force }),
+          fetchPublicJson<any>(DATA_URLS.relevantVariables, { forceRefresh: force }),
         ]);
 
-        if (isMounted) {
-          if (advData) {
-            setData((prev) => prev || advData);
-          }
-          if (Array.isArray(deptsData) && deptsData.length > 0) {
-            setDepartmentsEquipment(deptsData);
-          }
-          if (seusData) {
-            setSeuInventory(Array.isArray(seusData) ? seusData : seusData.seus || []);
-          }
-          if (actsData) {
-            setActionPlans(Array.isArray(actsData) ? actsData : actsData.actionPlans || []);
-          }
-          if (varsData) {
-            const varsList = Array.isArray(varsData) ? varsData : varsData.variables || [];
-            if (varsList.length > 0) {
-              setRelevantVariables((prev) => (prev.length > 0 ? prev : varsList));
-            }
-          }
+        if (!isMounted) return;
+
+        if (advRes.status === 'fulfilled') {
+          setData((prev) => (force ? advRes.value : prev || advRes.value));
+        } else {
+          nextErrors.push({
+            filePath: DATA_URLS.advanced,
+            message: formatDataLoadError(DATA_URLS.advanced, advRes.reason),
+          });
         }
-      } catch (err) {
-        console.warn('Notice while loading energy review data:', err);
+
+        if (deptsRes.status === 'fulfilled' && Array.isArray(deptsRes.value)) {
+          setDepartmentsEquipment(deptsRes.value);
+        } else if (deptsRes.status === 'rejected') {
+          nextErrors.push({
+            filePath: DATA_URLS.departmentsEquipment,
+            message: formatDataLoadError(DATA_URLS.departmentsEquipment, deptsRes.reason),
+          });
+        }
+
+        if (seusRes.status === 'fulfilled') {
+          const seusData = seusRes.value;
+          setSeuInventory(Array.isArray(seusData) ? seusData : seusData?.seus || []);
+        } else {
+          nextErrors.push({
+            filePath: DATA_URLS.seuInventory,
+            message: formatDataLoadError(DATA_URLS.seuInventory, seusRes.reason),
+          });
+        }
+
+        if (actsRes.status === 'fulfilled') {
+          const actsData = actsRes.value;
+          setActionPlans(Array.isArray(actsData) ? actsData : actsData?.actionPlans || []);
+        } else {
+          nextErrors.push({
+            filePath: DATA_URLS.actionPlans,
+            message: formatDataLoadError(DATA_URLS.actionPlans, actsRes.reason),
+          });
+        }
+
+        if (varsRes.status === 'fulfilled') {
+          const varsData = varsRes.value;
+          const varsList = Array.isArray(varsData) ? varsData : varsData?.variables || [];
+          setRelevantVariables((prev) => (force || prev.length === 0 ? varsList : prev));
+        } else {
+          nextErrors.push({
+            filePath: DATA_URLS.relevantVariables,
+            message: formatDataLoadError(DATA_URLS.relevantVariables, varsRes.reason),
+          });
+        }
+
+        setLoadErrors(nextErrors);
       } finally {
         if (isMounted) {
           setIsLoading(false);
@@ -148,12 +171,12 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
       }
     };
 
-    fetchAllEnergyReviewData();
+    void fetchAllEnergyReviewData();
 
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
 
   // ذخیره اطلاعات
   const handleSave = () => {
@@ -182,23 +205,37 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
     setIsEditing(false);
     setIsLoading(true);
     try {
-      const [initialAdv, initialVars] = await Promise.all([
-        safeFetchJson<EnergyReviewAdvancedData | null>(DATA_URLS.advanced, null),
-        safeFetchJson<any>(DATA_URLS.relevantVariables, []),
+      const nextErrors: DataErrorItem[] = [];
+      const [advRes, varsRes] = await Promise.allSettled([
+        fetchPublicJson<EnergyReviewAdvancedData>(DATA_URLS.advanced, { forceRefresh: true }),
+        fetchPublicJson<any>(DATA_URLS.relevantVariables, { forceRefresh: true }),
       ]);
 
-      if (initialAdv) {
-        setData(initialAdv);
-      }
-      if (initialVars) {
-        const varsList = Array.isArray(initialVars) ? initialVars : initialVars.variables || [];
-        setRelevantVariables(varsList);
+      if (advRes.status === 'fulfilled') {
+        setData(advRes.value);
+      } else {
+        nextErrors.push({
+          filePath: DATA_URLS.advanced,
+          message: formatDataLoadError(DATA_URLS.advanced, advRes.reason),
+        });
       }
 
-      setSaveToast('اطلاعات به نسخه پیش‌فرض فایل‌های سرور بازنشانی شد.');
-      setTimeout(() => setSaveToast(null), 3500);
-    } catch (e) {
-      console.error('Failed to reset:', e);
+      if (varsRes.status === 'fulfilled') {
+        const initialVars = varsRes.value;
+        const varsList = Array.isArray(initialVars) ? initialVars : initialVars?.variables || [];
+        setRelevantVariables(varsList);
+      } else {
+        nextErrors.push({
+          filePath: DATA_URLS.relevantVariables,
+          message: formatDataLoadError(DATA_URLS.relevantVariables, varsRes.reason),
+        });
+      }
+
+      setLoadErrors(nextErrors);
+      if (nextErrors.length === 0) {
+        setSaveToast('اطلاعات به نسخه پیش‌فرض فایل‌های سرور بازنشانی شد.');
+        setTimeout(() => setSaveToast(null), 3500);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -366,6 +403,15 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
           </div>
         )}
 
+        {loadErrors.length > 0 && (
+          <DataErrorBanner
+            className="mt-3"
+            title="خطا در بارگذاری فایل‌های بازنگری انرژی"
+            errors={loadErrors}
+            onRetry={() => setReloadTick((prev) => prev + 1)}
+          />
+        )}
+
         {/* کارت‌های شاخص‌های کلیدی موازنه انرژی */}
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 mt-4 pt-4 border-t border-[var(--color-border)]">
           <div className="p-2.5 rounded-lg bg-[var(--color-bg-card-subtle)] border border-[var(--color-border)]">
@@ -374,7 +420,9 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
               <Flame className="w-4 h-4 text-amber-500" />
             </div>
             <div className="text-lg font-bold font-mono text-amber-500 mt-1">
-              {toPersianDigits(formatPersianNumber(breakdownSummary?.totalThermalEnergyGj || 1820000))}
+              {breakdownSummary?.totalThermalEnergyGj != null
+                ? toPersianDigits(formatPersianNumber(breakdownSummary.totalThermalEnergyGj))
+                : '—'}
               <span className="text-[10px] text-[var(--color-text-muted)] font-sans mr-1">GJ</span>
             </div>
             <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">معادل گاز طبیعی و مازوت</div>
@@ -386,7 +434,9 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
               <Zap className="w-4 h-4 text-[var(--color-primary)]" />
             </div>
             <div className="text-lg font-bold font-mono text-[var(--color-primary)] mt-1">
-              {toPersianDigits(formatPersianNumber(breakdownSummary?.totalElectricalEnergyMwh || 65000))}
+              {breakdownSummary?.totalElectricalEnergyMwh != null
+                ? toPersianDigits(formatPersianNumber(breakdownSummary.totalElectricalEnergyMwh))
+                : '—'}
               <span className="text-[10px] text-[var(--color-text-muted)] font-sans mr-1">MWh</span>
             </div>
             <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">پست ۶۳/۶.۳ کیلوولت کارخانه</div>
@@ -398,7 +448,9 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
               <Flame className="w-4 h-4 text-cyan-500" />
             </div>
             <div className="text-lg font-bold font-mono text-cyan-500 mt-1">
-              {toPersianDigits(formatPersianNumber((breakdownSummary?.totalFuelGasNm3 || 48500000) / 1000000, 1))}
+              {breakdownSummary?.totalFuelGasNm3 != null
+                ? toPersianDigits(formatPersianNumber(breakdownSummary.totalFuelGasNm3 / 1000000, 1))
+                : '—'}
               <span className="text-[10px] text-[var(--color-text-muted)] font-sans mr-1">میلیون Nm³</span>
             </div>
             <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">ایستگاه تقلیل فشار CGS</div>
@@ -410,7 +462,9 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
               <Wind className="w-4 h-4 text-sky-500" />
             </div>
             <div className="text-lg font-bold font-mono text-sky-500 mt-1">
-              {toPersianDigits(formatPersianNumber((breakdownSummary?.totalCompressedAirNm3 || 18500000) / 1000000, 1))}
+              {breakdownSummary?.totalCompressedAirNm3 != null
+                ? toPersianDigits(formatPersianNumber(breakdownSummary.totalCompressedAirNm3 / 1000000, 1))
+                : '—'}
               <span className="text-[10px] text-[var(--color-text-muted)] font-sans mr-1">میلیون Nm³</span>
             </div>
             <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">فشار کاری ۷.۵ بار</div>
@@ -422,10 +476,14 @@ export const EnergyReviewLayout: React.FC<EnergyReviewLayoutProps> = ({
               <Layers className="w-4 h-4 text-purple-500" />
             </div>
             <div className="text-lg font-bold font-mono text-purple-500 mt-1">
-              {toPersianDigits(formatPersianNumber(annualForecast?.plannedClinkerTon || 680000))}
+              {annualForecast?.plannedClinkerTon != null
+                ? toPersianDigits(formatPersianNumber(annualForecast.plannedClinkerTon))
+                : '—'}
               <span className="text-[10px] text-[var(--color-text-muted)] font-sans mr-1">تن</span>
             </div>
-            <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">سیمان: {toPersianDigits(formatPersianNumber(annualForecast?.plannedCementTon || 720000))} تن</div>
+            <div className="text-[10px] text-[var(--color-text-muted)] mt-0.5">
+              سیمان: {annualForecast?.plannedCementTon != null ? toPersianDigits(formatPersianNumber(annualForecast.plannedCementTon)) : '—'} تن
+            </div>
           </div>
         </div>
       </div>

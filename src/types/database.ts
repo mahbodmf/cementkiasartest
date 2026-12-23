@@ -38,5 +38,4 @@ export interface FilterState {
   endDate: string;
   selectedYear: string;
   selectedMonth: string;
-  quickRange: '7d' | '30d' | 'month' | 'all';
 }

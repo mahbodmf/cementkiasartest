@@ -17,7 +17,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { toPersianDigits } from '../../../../utils/persianUtils';
-import { safeFetchPublicJson } from '../../../../services/configService';
+import { DATA_MANIFEST, fetchPublicJson, formatDataLoadError } from '../../../../services/dataManifest';
+import { DataErrorBanner } from '../../../../components/common/DataErrorBanner';
 
 interface BscKpiItem {
   perspective: 'فرآیندهای داخلی' | 'مشتری' | 'مالی' | 'یادگیری و رشد' | string;
@@ -39,6 +40,8 @@ interface StrategyGroup {
 
 export const ObjectivesBscView: React.FC = () => {
   const [bscData, setBscData] = useState<{ strategies: StrategyGroup[] } | null>({ strategies: [] });
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [reloadTick, setReloadTick] = useState<number>(0);
 
   // استیت‌های فیلتر چندبعدی
   const [selectedPerspective, setSelectedPerspective] = useState<string>('all');
@@ -60,19 +63,37 @@ export const ObjectivesBscView: React.FC = () => {
 
   useEffect(() => {
     let isMounted = true;
-    safeFetchPublicJson<{ strategies: StrategyGroup[] }>(
-      '/data/02-organization-context/strategies-bsc.json',
-      { strategies: [] },
-      { storageKey: 'enms_strategies_bsc_v1' }
-    ).then((data) => {
-      if (isMounted && data && Array.isArray(data.strategies)) {
-        setBscData(data);
+    setLoadError(null);
+    fetchPublicJson<{ strategies: StrategyGroup[] }>(
+      DATA_MANIFEST.organizationContext.strategiesBsc,
+      {
+        forceRefresh: reloadTick > 0,
+        validate: (d) => Boolean(d && typeof d === 'object' && Array.isArray((d as any).strategies)),
       }
-    });
+    )
+      .then((data) => {
+        if (isMounted) setBscData(data);
+      })
+      .catch((err) => {
+        if (isMounted) {
+          setBscData({ strategies: [] });
+          setLoadError(formatDataLoadError(DATA_MANIFEST.organizationContext.strategiesBsc, err));
+        }
+      });
     return () => {
       isMounted = false;
     };
-  }, []);
+  }, [reloadTick]);
+
+  if (loadError) {
+    return (
+      <DataErrorBanner
+        title="خطا در بارگذاری اهداف استراتژیک BSC"
+        errors={loadError}
+        onRetry={() => setReloadTick((prev) => prev + 1)}
+      />
+    );
+  }
 
   const toggleCard = (code: string) => {
     setExpandedCards((prev) => ({
