@@ -4,6 +4,7 @@ import {
   EnergyBreakdownData,
 } from '../../../../types';
 import { getFiscalYearInfo, DEFAULT_FISCAL_YEAR } from '../../../../utils/fiscalYearUtils';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../services/dataManifest';
 import {
   HorizonControlBar,
   DepartmentsFlowView,
@@ -37,17 +38,13 @@ export const DepartmentsEquipmentView: React.FC<DepartmentsEquipmentViewProps> =
     let isMounted = true;
     const loadFlow = async () => {
       try {
-        const res = await fetch('/data/03-energy-review/energy-flow-data.json');
-        if (!res.ok) return;
-        const text = await res.text();
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) return;
-        const json = JSON.parse(text);
+        const json = await fetchPublicJson<any>(DATA_MANIFEST.energyReview.energyFlowData);
         if (isMounted) setFlowData(json);
       } catch {
-        // Ignore rate limit or parse error
+        // Ignore load error
       }
     };
-    loadFlow();
+    void loadFlow();
     return () => {
       isMounted = false;
     };

@@ -17,7 +17,9 @@ export const DATA_MANIFEST = {
     'production-operations': '/data/production-operations.json',
     'dispatch-sales': '/data/dispatch-sales.json',
     'inventory-silos': '/data/inventory-silos.json',
+    /** @deprecated استفاده نمی‌شود؛ از organizationContext.context در 02-organization-context/ استفاده کنید */
     'organization-context': '/data/organization-context.json',
+    /** @deprecated جایگزین‌شده با energyReview.seuInventory و energyReview.actionPlans */
     'seu-registry': '/data/seu-registry.json',
   },
 

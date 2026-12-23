@@ -10,6 +10,7 @@ import {
 import { toPersianDigits } from '../../../../utils/persianUtils';
 import { PeriodSelector } from '../../../../components/common/PeriodSelector';
 import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../services/dataManifest';
 
 interface DepartmentStopDetail {
   runHours: number;
@@ -83,24 +84,28 @@ export const StoppagesAnalysisView: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    let isMounted = true;
     const fetchData = async () => {
       try {
-        const res = await fetch('/data/02-5-operations/department-stops-log.json');
-        if (res.ok) {
-          const json = await res.json();
-          setAllData(json);
-          const keys = Object.keys(json);
-          if (keys.length > 0 && !keys.includes(selectedPeriod)) {
-            setSelectedPeriod(keys[0]);
-          }
+        const json = await fetchPublicJson<Record<string, any>>(
+          DATA_MANIFEST.operationsLogs.departmentStops
+        );
+        if (!isMounted || !json) return;
+        setAllData(json);
+        const keys = Object.keys(json);
+        if (keys.length > 0 && !keys.includes(selectedPeriod)) {
+          setSelectedPeriod(keys[0]);
         }
       } catch (err) {
         console.error('Error loading stoppages log:', err);
       } finally {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }
     };
-    fetchData();
+    void fetchData();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const currentPeriodData: NormalizedPeriodStopsData = useMemo(() => {

@@ -18,6 +18,7 @@ import {
   Tag,
   Factory,
 } from 'lucide-react';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../../services/dataManifest';
 import { toPersianDigits } from '../../../../../utils/persianUtils';
 
 export interface RelevantVariableItem {
@@ -85,20 +86,15 @@ export const EquipmentVariablesPanel: React.FC<EquipmentVariablesPanelProps> = (
     sensitivityFactor: '',
   });
 
-  // ۱. واکشی متمرکز از فایل JSON
+  // ۱. واکشی متمرکز از مانیفست JSON
   useEffect(() => {
+    let isMounted = true;
     setIsLoading(true);
-    fetch('/data/03-energy-review/relevant-variables.json')
-      .then((res) => {
-        if (!res.ok) throw new Error('فایل یافت نشد');
-        return res.text();
-      })
-      .then((text) => {
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) {
-          setAllVariables([]);
-          return;
-        }
-        const data = JSON.parse(text);
+    fetchPublicJson<{ variables?: RelevantVariableItem[] }>(
+      DATA_MANIFEST.energyReview.relevantVariables
+    )
+      .then((data) => {
+        if (!isMounted) return;
         if (data && Array.isArray(data.variables)) {
           setAllVariables(data.variables);
         } else {
@@ -106,9 +102,14 @@ export const EquipmentVariablesPanel: React.FC<EquipmentVariablesPanelProps> = (
         }
       })
       .catch(() => {
-        setAllVariables([]);
+        if (isMounted) setAllVariables([]);
       })
-      .finally(() => setIsLoading(false));
+      .finally(() => {
+        if (isMounted) setIsLoading(false);
+      });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   // ۲. استخراج متغیرهای مرتبط با این تجهیز و همچنین متغیرهای سطح دپارتمان والد

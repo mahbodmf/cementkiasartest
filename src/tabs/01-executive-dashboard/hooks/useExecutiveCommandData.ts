@@ -386,6 +386,7 @@ interface RawPayload {
   actionPlans: Record<string, any> | null;
   legalRequirements: any[] | null;
   orgContext: Record<string, any> | null;
+  orgProfile: Record<string, any> | null;
   committeeActions: any[] | null;
   committeeMinutes: any[] | null;
 }
@@ -401,6 +402,7 @@ const EMPTY_PAYLOAD: RawPayload = {
   actionPlans: null,
   legalRequirements: null,
   orgContext: null,
+  orgProfile: null,
   committeeActions: null,
   committeeMinutes: null,
 };
@@ -531,6 +533,7 @@ export function useExecutiveCommandData(): ExecutiveCommandData {
       actionPlans,
       legalRequirements,
       orgContext,
+      orgProfile,
       committeeActions,
       committeeMinutes,
     ] = await Promise.all([
@@ -612,6 +615,13 @@ export function useExecutiveCommandData(): ExecutiveCommandData {
           (Array.isArray(d.swotAnalysis?.externalThreats) ? d.swotAnalysis.externalThreats.length : 0) +
           (Array.isArray(d.swotAnalysis?.internalWeaknesses) ? d.swotAnalysis.internalWeaknesses.length : 0)
       ),
+      loadObject<Record<string, any>>(
+        'org-profile',
+        'شناسنامه و ظرفیت کارخانه',
+        'context',
+        DATA_MANIFEST.organizationContext.profile,
+        (d) => (typeof d.clinkerCapacityTpd === 'number' && d.clinkerCapacityTpd > 0 ? 1 : 0)
+      ),
       loadArray(
         'committee-actions',
         'مصوبات کمیته انرژی',
@@ -637,6 +647,7 @@ export function useExecutiveCommandData(): ExecutiveCommandData {
       actionPlans,
       legalRequirements,
       orgContext,
+      orgProfile,
       committeeActions,
       committeeMinutes,
     });
@@ -664,6 +675,7 @@ export function useExecutiveCommandData(): ExecutiveCommandData {
       actionPlans,
       legalRequirements,
       orgContext,
+      orgProfile,
       committeeActions,
       committeeMinutes,
     } = payload;
@@ -1011,8 +1023,8 @@ export function useExecutiveCommandData(): ExecutiveCommandData {
 
         if (d.kilnRunHours > 0) {
           const avail = Math.min(100, (d.kilnRunHours / 24) * 100);
-          // ظرفیت اسمی کوره: ۲۰۰۰ تن در روز (۸۳.۳۳ تن بر ساعت) برگرفته از profile کارخانه در صورت وجود
-          const clinkerCapTpd = Number(orgContext?.profile?.clinkerCapacityTpd ?? 0);
+          // ظرفیت اسمی کوره: برگرفته از profile.json کارخانه
+          const clinkerCapTpd = Number(orgProfile?.clinkerCapacityTpd ?? orgContext?.profile?.clinkerCapacityTpd ?? 0);
           if (clinkerCapTpd > 0 && d.clinker > 0) {
             const perf = Math.min(100, (d.clinker / d.kilnRunHours / (clinkerCapTpd / 24)) * 100);
             oeeSum += (avail * perf) / 100;

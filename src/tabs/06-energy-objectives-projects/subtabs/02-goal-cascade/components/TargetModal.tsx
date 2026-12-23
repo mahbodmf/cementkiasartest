@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { GitFork, Save } from 'lucide-react';
 import { CrudModal } from '../../../components/CrudModal';
 import { CascadedTargetItem, EnergyProjectItem } from '../../../../../types';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../../services/dataManifest';
 
 interface BscStrategyOption {
   code: string;
@@ -62,11 +63,9 @@ export const TargetModal: React.FC<TargetModalProps> = ({
 
     const fetchBsc = async () => {
       try {
-        const res = await fetch('/data/02-organization-context/strategies-bsc.json');
-        if (!res.ok) return;
-        const text = await res.text();
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) return;
-        const data = JSON.parse(text);
+        const data = await fetchPublicJson<{ strategies?: any[] }>(
+          DATA_MANIFEST.organizationContext.strategiesBsc
+        );
         if (isMounted && data && Array.isArray(data.strategies)) {
           const mapped: BscStrategyOption[] = data.strategies.map((s: any) => ({
             code: s.code || s.strategyCode,
@@ -79,19 +78,17 @@ export const TargetModal: React.FC<TargetModalProps> = ({
           }
         }
       } catch {
-        // Fallback or ignore rate limit
+        // Fallback or ignore load error
       }
     };
 
     const fetchBoundaries = async () => {
       try {
-        const res = await fetch('/data/02-organization-context/boundary-matrix.json');
-        if (!res.ok) return;
-        const text = await res.text();
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) return;
-        const data = JSON.parse(text);
+        const data = await fetchPublicJson<{ processBoundaries?: any[]; boundaries?: any[] }>(
+          DATA_MANIFEST.organizationContext.boundaryMatrix
+        );
         if (isMounted && data && (Array.isArray(data.processBoundaries) || Array.isArray(data.boundaries))) {
-          const list = data.processBoundaries || data.boundaries;
+          const list = data.processBoundaries || data.boundaries || [];
           const depts: DynamicDeptOption[] = list.map((b: any) => ({
             id: b.id || b.department,
             name: b.department,
@@ -111,7 +108,7 @@ export const TargetModal: React.FC<TargetModalProps> = ({
           }
         }
       } catch {
-        // Fallback or ignore rate limit
+        // Fallback or ignore load error
       }
     };
 

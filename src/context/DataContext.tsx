@@ -12,6 +12,22 @@ import {
   formatDataLoadError,
   clearPublicJsonCache,
 } from '../services/dataManifest';
+import {
+  ParityDatasetId,
+  PARITY_DATASET_IDS,
+  SourceMode,
+  FullParityReport,
+  DerivedDatasetsBundle,
+  MonthlyLogsBundle,
+  loadMonthlyLogs,
+  deriveDatasetsFromMonthlyLogs,
+  resolveDatasetWithFallback,
+  buildFullParityReport,
+} from '../services/timeseriesParityAdapter';
+
+function isParityDatasetId(id: DatasetId): id is ParityDatasetId {
+  return (PARITY_DATASET_IDS as string[]).includes(id);
+}
 
 export interface DataContextErrorItem {
   id: string;
@@ -55,6 +71,10 @@ interface DataContextType {
   availableMonths: { value: string; label: string }[];
   refreshData: () => Promise<void>;
   isRefreshing: boolean;
+  parityReport: FullParityReport | null;
+  parityLoading: boolean;
+  datasetSources: Partial<Record<ParityDatasetId, SourceMode>>;
+  refreshParityReport: (forceRefresh?: boolean) => Promise<void>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -77,10 +97,69 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loadingStates, setLoadingStates] = useState<Partial<Record<DatasetId, boolean>>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
 
+  const [parityReport, setParityReport] = useState<FullParityReport | null>(null);
+  const [parityLoading, setParityLoading] = useState(false);
+  const [datasetSources, setDatasetSources] = useState<Partial<Record<ParityDatasetId, SourceMode>>>({});
+  const rawRootRef = useRef<Partial<Record<ParityDatasetId, Array<Record<string, any>> | null>>>({});
+  const derivedCacheRef = useRef<{ logs: MonthlyLogsBundle; derived: DerivedDatasetsBundle } | null>(null);
+  const datasetSourcesRef = useRef(datasetSources);
+  datasetSourcesRef.current = datasetSources;
+
   const resolveDatasetPath = useCallback((id: DatasetId, registry?: SchemaRegistry | null): string => {
     const activeRegistry = registry ?? schemaRegistryRef.current;
     return activeRegistry?.datasets?.[id]?.filePath || DATA_MANIFEST.coreDatasets[id];
   }, []);
+
+  const ensureDerivedBundle = useCallback(async (forceRefresh = false) => {
+    if (!forceRefresh && derivedCacheRef.current) {
+      return derivedCacheRef.current;
+    }
+    const logs = await loadMonthlyLogs(forceRefresh);
+    const derived = deriveDatasetsFromMonthlyLogs(logs);
+    const bundle = { logs, derived };
+    derivedCacheRef.current = bundle;
+    return bundle;
+  }, []);
+
+  const refreshParityReport = useCallback(
+    async (forceRefresh = false) => {
+      setParityLoading(true);
+      try {
+        const { logs, derived } = await ensureDerivedBundle(forceRefresh);
+        const supplementedCounts: Partial<Record<ParityDatasetId, number>> = {};
+        const nextSources: Partial<Record<ParityDatasetId, SourceMode>> = { ...datasetSourcesRef.current };
+        const cacheUpdates: Partial<Record<DatasetId, any>> = {};
+
+        for (const id of PARITY_DATASET_IDS) {
+          const rawRoot = rawRootRef.current[id];
+          const resolved = resolveDatasetWithFallback<any>(rawRoot, derived[id] as any[]);
+          nextSources[id] = resolved.sourceMode;
+          supplementedCounts[id] = resolved.supplementedCount;
+          if (resolved.sourceMode !== 'root') {
+            cacheUpdates[id] = resolved.rows;
+          }
+        }
+
+        if (Object.keys(cacheUpdates).length > 0) {
+          setCache((prev) => ({ ...prev, ...cacheUpdates }));
+        }
+        setDatasetSources(nextSources);
+        const report = buildFullParityReport(
+          rawRootRef.current,
+          derived,
+          logs,
+          nextSources,
+          supplementedCounts
+        );
+        setParityReport(report);
+      } catch {
+        // در صورت خطا در خواندن لاگ‌های ۲۵ماهه، گزارش قبلی حفظ می‌شود
+      } finally {
+        setParityLoading(false);
+      }
+    },
+    [ensureDerivedBundle]
+  );
 
   // بارگذاری سخت‌گیرانه هر دیتاست از مسیر استاندارد public/data/ بر اساس مانیفست و schema-registry.json
   const loadDataset = useCallback(
@@ -94,6 +173,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         const data = await fetchPublicJson<any>(filePath, { forceRefresh });
         fetchedFromServerRef.current.add(id);
+
+        if (isParityDatasetId(id)) {
+          rawRootRef.current[id] = Array.isArray(data) ? data : null;
+          if (!Array.isArray(data) || data.length === 0) {
+            try {
+              const { derived } = await ensureDerivedBundle(forceRefresh);
+              const resolved = resolveDatasetWithFallback<any>(null, derived[id] as any[]);
+              setCache((prev) => ({ ...prev, [id]: resolved.rows }));
+              setDatasetSources((prev) => ({ ...prev, [id]: resolved.sourceMode }));
+              setErrors((prev) => {
+                if (!prev[id]) return prev;
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
+              return resolved.rows;
+            } catch {
+              // ادامه با مسیر استاندارد
+            }
+          } else {
+            setDatasetSources((prev) => ({ ...prev, [id]: 'root' }));
+          }
+        }
+
         setCache((prev) => ({ ...prev, [id]: data }));
         setErrors((prev) => {
           if (!prev[id]) return prev;
@@ -103,6 +206,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         return data;
       } catch (err) {
+        if (isParityDatasetId(id)) {
+          rawRootRef.current[id] = null;
+          try {
+            const { derived } = await ensureDerivedBundle(forceRefresh);
+            const fallbackRows = derived[id];
+            if (Array.isArray(fallbackRows) && fallbackRows.length > 0) {
+              fetchedFromServerRef.current.add(id);
+              setCache((prev) => ({ ...prev, [id]: fallbackRows }));
+              setDatasetSources((prev) => ({ ...prev, [id]: 'derived-fallback' }));
+              setErrors((prev) => {
+                if (!prev[id]) return prev;
+                const next = { ...prev };
+                delete next[id];
+                return next;
+              });
+              return fallbackRows;
+            }
+          } catch {
+            // اگر لاگ ۲۵ماهه هم در دسترس نبود، خطای اصلی نمایش داده می‌شود
+          }
+        }
+
         const msg = formatDataLoadError(filePath, err);
         setErrors((prev) => ({ ...prev, [id]: msg }));
         setCache((prev) => {
@@ -117,7 +242,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLoadingStates((prev) => ({ ...prev, [id]: false }));
       }
     },
-    [resolveDatasetPath]
+    [resolveDatasetPath, ensureDerivedBundle]
   );
 
   // بارگذاری رجیستری مرکزی اسکیماها و پیش‌بارگذاری دیتاست‌های پایه از public/data/
@@ -141,21 +266,59 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const nextCache: Partial<Record<DatasetId, any>> = {};
       const nextErrors: Partial<Record<DatasetId, string>> = {};
+      const nextSources: Partial<Record<ParityDatasetId, SourceMode>> = {};
+      const missingOrEmptyIds: ParityDatasetId[] = [];
 
       await Promise.all(
         CORE_PRELOAD_DATASETS.map(async (id) => {
           const filePath = resolveDatasetPath(id, loadedRegistry);
           try {
             const data = await fetchPublicJson<any>(filePath, { forceRefresh });
+            if (isParityDatasetId(id)) {
+              rawRootRef.current[id] = Array.isArray(data) ? data : null;
+              if (!Array.isArray(data) || data.length === 0) {
+                missingOrEmptyIds.push(id);
+              } else {
+                nextSources[id] = 'root';
+              }
+            }
             nextCache[id] = data;
             fetchedFromServerRef.current.add(id);
           } catch (err) {
+            if (isParityDatasetId(id)) {
+              rawRootRef.current[id] = null;
+              missingOrEmptyIds.push(id);
+            }
             nextErrors[id] = formatDataLoadError(filePath, err);
             fetchedFromServerRef.current.delete(id);
           }
         })
       );
 
+      // آداپتور تبدیل از لاگ‌های ۲۵ماهه در صورت نبود یا خالی بودن هر یک از فایل‌های ریشه
+      if (missingOrEmptyIds.length > 0) {
+        try {
+          const { logs, derived } = await ensureDerivedBundle(forceRefresh);
+          const supplementedCounts: Partial<Record<ParityDatasetId, number>> = {};
+          for (const id of missingOrEmptyIds) {
+            const rows = derived[id];
+            if (Array.isArray(rows) && rows.length > 0) {
+              nextCache[id] = rows;
+              nextSources[id] = 'derived-fallback';
+              supplementedCounts[id] = rows.length;
+              delete nextErrors[id];
+              fetchedFromServerRef.current.add(id);
+            }
+          }
+          setParityReport(
+            buildFullParityReport(rawRootRef.current, derived, logs, nextSources, supplementedCounts)
+          );
+        } catch {
+          // خطاهای فایل‌های ریشه در nextErrors باقی می‌مانند
+        }
+      }
+
+      setDatasetSources((prev) => ({ ...prev, ...nextSources }));
       setCache((prev) => {
         const merged = { ...prev };
         for (const id of CORE_PRELOAD_DATASETS) {
@@ -176,8 +339,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return merged;
       });
       setLoadingRegistry(false);
+
+      // اجرای محاسبه گزارش تطابق عددی در پس‌زمینه پس از آماده شدن اولیه
+      void refreshParityReport(forceRefresh);
     },
-    [resolveDatasetPath]
+    [resolveDatasetPath, ensureDerivedBundle, refreshParityReport]
   );
 
   useEffect(() => {
@@ -328,6 +494,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const refreshData = useCallback(async () => {
     setIsRefreshing(true);
     clearPublicJsonCache();
+    derivedCacheRef.current = null;
     try {
       await bootstrapData(true);
       await Promise.all(
@@ -360,6 +527,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         availableMonths,
         refreshData,
         isRefreshing,
+        parityReport,
+        parityLoading,
+        datasetSources,
+        refreshParityReport,
       }}
     >
       {children}

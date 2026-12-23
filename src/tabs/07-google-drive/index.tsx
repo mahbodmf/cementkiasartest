@@ -143,7 +143,7 @@ const CATEGORY_OPTIONS: { id: DriveFileCategory; label: string }[] = [
 ];
 
 export const GoogleDriveTab: React.FC = () => {
-  const { getFilteredData, filters } = useData();
+  const { getFilteredData, filters, datasetSources, parityReport } = useData();
 
   const [user, setUser] = useState<User | null>(null);
   const [accessToken, setAccessToken] = useState<string | null>(() => getCachedAccessToken());
@@ -376,6 +376,34 @@ export const GoogleDriveTab: React.FC = () => {
       exportedAt: new Date().toISOString(),
       platform: 'Kiasar Cement EnMS (ISO 50001:2018)',
       activeFilters: filters,
+      dataSources: {
+        'enpi-performance': datasetSources['enpi-performance'] ?? 'root',
+        'electrical-energy': datasetSources['electrical-energy'] ?? 'root',
+        'production-operations': datasetSources['production-operations'] ?? 'root',
+        'dispatch-sales': datasetSources['dispatch-sales'] ?? 'root',
+        'inventory-silos': datasetSources['inventory-silos'] ?? 'root',
+      },
+      parityDiagnostics: parityReport
+        ? {
+            generatedAt: parityReport.generatedAt,
+            overallStatus: parityReport.overallStatus,
+            safeToDeleteRootFiles: parityReport.safeToDeleteRootFiles,
+            logCoverage: parityReport.logCoverage,
+            datasets: Object.fromEntries(
+              Object.entries(parityReport.datasets).map(([id, ds]) => [
+                id,
+                {
+                  status: ds.status,
+                  sourceMode: ds.sourceMode,
+                  overlapDays: ds.overlapDays,
+                  missingInLogs: ds.missingInLogs,
+                  totalExactMatchDays: ds.totalExactMatchDays,
+                  warnings: ds.warnings,
+                },
+              ])
+            ),
+          }
+        : null,
       datasets: {
         energyPerformance: getFilteredData('enpi-performance'),
         electricalEnergy: getFilteredData('electrical-energy'),

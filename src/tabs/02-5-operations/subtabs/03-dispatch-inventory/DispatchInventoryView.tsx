@@ -16,6 +16,7 @@ import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianU
 import { PeriodSelector } from '../../../../components/common/PeriodSelector';
 import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
 import { useTheme } from '../../../../context/ThemeContext';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../services/dataManifest';
 
 interface DispatchInventoryViewProps {
   externalPeriodKey?: string;
@@ -40,11 +41,12 @@ export const DispatchInventoryView: React.FC<DispatchInventoryViewProps> = ({ ex
           const keys = Object.keys(parsed).sort();
           if (keys.length > 0) setSelectedPeriod(externalPeriodKey && parsed[externalPeriodKey] ? externalPeriodKey : keys[keys.length - 1]);
         } else {
-          // مسیر استاندارد دایرکتوری داده‌های عملیات
-          const res = await fetch('/data/02-5-operations/cement-dispatch-log.json').catch(() => null);
+          // مسیر استاندارد مانیفست داده‌های عملیات
+          const json = await fetchPublicJson<Record<string, any>>(
+            DATA_MANIFEST.operationsLogs.cementDispatch
+          ).catch(() => null);
 
-          if (res && res.ok) {
-            const json = await res.json();
+          if (json) {
             setAllDispatchData(json);
             localStorage.setItem('cement_dispatch_logs', JSON.stringify(json));
             const keys = Object.keys(json).sort();

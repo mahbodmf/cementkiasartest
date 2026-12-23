@@ -15,6 +15,7 @@ import { toPersianDigits } from '../../../../utils/persianUtils';
 import { PeriodSelector } from '../../../../components/common/PeriodSelector';
 import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
 import { useTheme } from '../../../../context/ThemeContext';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../services/dataManifest';
 
 interface StoppagesAnalysisViewProps {
   externalPeriodKey?: string;
@@ -48,11 +49,12 @@ export const StoppagesAnalysisView: React.FC<StoppagesAnalysisViewProps> = ({ ex
           const keys = Object.keys(parsed).sort();
           if (keys.length > 0) setSelectedPeriod(externalPeriodKey && parsed[externalPeriodKey] ? externalPeriodKey : keys[keys.length - 1]);
         } else {
-          // مسیر استاندارد دایرکتوری داده‌های عملیات کارخانه
-          const res = await fetch('/data/02-5-operations/department-stops-log.json').catch(() => null);
+          // مسیر استاندارد مانیفست داده‌های عملیات کارخانه
+          const json = await fetchPublicJson<Record<string, any>>(
+            DATA_MANIFEST.operationsLogs.departmentStops
+          ).catch(() => null);
 
-          if (res && res.ok) {
-            const json = await res.json();
+          if (json) {
             setAllStopsData(json);
             localStorage.setItem('cement_stops_logs', JSON.stringify(json));
             const keys = Object.keys(json).sort();

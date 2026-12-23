@@ -135,8 +135,15 @@
     },
     "organization-context": {
       "id": "organization-context",
+      "deprecated": true,
+      "replacedBy": [
+        "/data/02-organization-context/organization-context.json",
+        "/data/02-organization-context/profile.json",
+        "/data/02-organization-context/stakeholders.json",
+        "/data/02-organization-context/legal-requirements.json"
+      ],
       "title": "بافت سازمان، محدوده و مرزها و انتظارات ذینفعان (بند ۴ ISO 50001)",
-      "description": "مرزهای فیزیکی، حامل‌های انرژی، تحلیل SWOT مسائل درون/برون سازمانی و جدول ذینفعان",
+      "description": "[DEPRECATED - بدون مصرف‌کننده فعال در رابط کاربری] مرزهای فیزیکی، حامل‌های انرژی، تحلیل SWOT مسائل درون/برون سازمانی و جدول ذینفعان",
       "filePath": "/data/organization-context.json",
       "primaryKey": "id",
       "updateFrequency": "Semi-static (Annual / Strategic Review)",
@@ -149,8 +156,13 @@
     },
     "seu-registry": {
       "id": "seu-registry",
+      "deprecated": true,
+      "replacedBy": [
+        "/data/03-energy-review/seu-inventory.json",
+        "/data/03-energy-review/action-plans.json"
+      ],
       "title": "شناسنامه مصارف بارز انرژی (SEUs) و فرصت‌های بهبود (EnOPs)",
-      "description": "فهرست و مشخصات فنی تجهیزات بارز انرژی، توان نامی، حامل مصرفی و ماتریس پروژه‌های اقدام",
+      "description": "[DEPRECATED - جایگزین‌شده با seu-inventory.json و action-plans.json] فهرست و مشخصات فنی تجهیزات بارز انرژی، توان نامی، حامل مصرفی و ماتریس پروژه‌های اقدام",
       "filePath": "/data/seu-registry.json",
       "primaryKey": "id",
       "updateFrequency": "Monthly / Periodic Review (Clause 6.3)",

@@ -10,6 +10,7 @@ import {
 import { toPersianDigits, formatPersianNumber } from '../../../../utils/persianUtils';
 import { PeriodSelector } from '../../../../components/common/PeriodSelector';
 import { PeriodDataCoverage, sortPeriodKeys } from '../../../../services/calendar';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../services/dataManifest';
 
 interface DailyDispatchRecord {
   dayNumber: number;
@@ -60,24 +61,28 @@ export const DispatchInventoryView: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
   useEffect(() => {
+    let isMounted = true;
     const fetchData = async () => {
       try {
-        const res = await fetch('/data/02-5-operations/cement-dispatch-log.json');
-        if (res.ok) {
-          const json = await res.json();
-          setAllData(json);
-          const keys = Object.keys(json);
-          if (keys.length > 0 && !keys.includes(selectedPeriod)) {
-            setSelectedPeriod(keys[0]);
-          }
+        const json = await fetchPublicJson<Record<string, any>>(
+          DATA_MANIFEST.operationsLogs.cementDispatch
+        );
+        if (!isMounted || !json) return;
+        setAllData(json);
+        const keys = Object.keys(json);
+        if (keys.length > 0 && !keys.includes(selectedPeriod)) {
+          setSelectedPeriod(keys[0]);
         }
       } catch (err) {
         console.error('Error loading dispatch log:', err);
       } finally {
-        setIsLoading(false);
+        if (isMounted) setIsLoading(false);
       }
     };
-    fetchData();
+    void fetchData();
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   const currentPeriodData: NormalizedPeriodDispatchData = useMemo(() => {

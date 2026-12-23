@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Factory, Save, Trash2, Cpu } from 'lucide-react';
 import { CrudModal } from '../../../components/CrudModal';
 import { toPersianDigits } from '../../../../../utils/persianUtils';
+import { DATA_MANIFEST, fetchPublicJson } from '../../../../../services/dataManifest';
 
 interface DepartmentCrudModalProps {
   isOpen: boolean;
@@ -52,20 +53,21 @@ export const DepartmentCrudModal: React.FC<DepartmentCrudModalProps> = ({
   // ۱. بارگذاری پویای کاتالوگ جامع استاندارد صنعت سیمان
   useEffect(() => {
     if (!isOpen) return;
+    let isMounted = true;
 
-    fetch('/data/03-energy-review/cement-departments-catalog.json')
-      .then((res) => {
-        if (!res.ok) throw new Error('عدم دسترسی به cement-departments-catalog.json');
-        return res.text();
-      })
-      .then((text) => {
-        if (!text || text.trim().startsWith('<') || text.includes('Rate exceeded')) return;
-        const data = JSON.parse(text);
-        if (data && Array.isArray(data.catalogDepartments)) {
+    fetchPublicJson<{ catalogDepartments?: any[] }>(
+      DATA_MANIFEST.energyReview.cementDepartmentsCatalog
+    )
+      .then((data) => {
+        if (isMounted && data && Array.isArray(data.catalogDepartments)) {
           setCatalog(data.catalogDepartments);
         }
       })
       .catch(() => {});
+
+    return () => {
+      isMounted = false;
+    };
   }, [isOpen]);
 
   // ۲. همگام‌سازی استیت فرم با داده‌های ورودی

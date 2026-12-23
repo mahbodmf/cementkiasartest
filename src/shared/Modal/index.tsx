@@ -12,7 +12,12 @@ import { EnMSMasterDataset, ThemeMode } from '../../types';
 import { toPersianDigits } from '../../utils/persianUtils';
 import { sanitizeCsvCell } from '../../utils/securityUtils';
 import { useData } from '../../context/DataContext';
-import { DataErrorBanner } from '../../components/common/DataErrorBanner';
+import { DataErrorBanner, DataErrorItem } from '../../components/common/DataErrorBanner';
+import {
+  DATA_MANIFEST,
+  fetchPublicJson,
+  formatDataLoadError,
+} from '../../services/dataManifest';
 
 interface DatasetViewerModalProps {
   isOpen: boolean;
@@ -27,30 +32,78 @@ type SheetKey =
   | 'Production_Operations'
   | 'Dispatch_Sales'
   | 'Inventory_Silos'
-  | 'Context_SEU_Data';
+  | 'Context_SEU_Data'
+  | 'Action_Plans';
 
 export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
   isOpen,
   onClose,
   dataset,
-  theme = 'dark',
 }) => {
   const [activeSheet, setActiveSheet] = useState<SheetKey>('Energy_Performance_EnPI');
   const [searchFilter, setSearchFilter] = useState('');
-  const { getDataset, getDatasetError, loadDataset, dataErrors } = useData();
+  const [seuRows, setSeuRows] = useState<any[]>([]);
+  const [actionPlanRows, setActionPlanRows] = useState<any[]>([]);
+  const [seuError, setSeuError] = useState<string | null>(null);
+  const [actionPlansError, setActionPlansError] = useState<string | null>(null);
+  const { dataErrors } = useData();
 
   useEffect(() => {
-    if (isOpen) {
-      void loadDataset('seu-registry');
-    }
-  }, [isOpen, loadDataset]);
+    if (!isOpen) return;
+    let isMounted = true;
+
+    const loadModularRegistries = async () => {
+      const [seuRes, actionRes] = await Promise.allSettled([
+        fetchPublicJson<{ seus?: any[]; seuRegistry?: any[] } | any[]>(
+          DATA_MANIFEST.energyReview.seuInventory
+        ),
+        fetchPublicJson<{ actionPlans?: any[] } | any[]>(
+          DATA_MANIFEST.energyReview.actionPlans
+        ),
+      ]);
+
+      if (!isMounted) return;
+
+      if (seuRes.status === 'fulfilled') {
+        const val = seuRes.value;
+        const rows = Array.isArray(val)
+          ? val
+          : Array.isArray(val?.seus)
+          ? val.seus
+          : Array.isArray(val?.seuRegistry)
+          ? val.seuRegistry
+          : [];
+        setSeuRows(rows);
+        setSeuError(null);
+      } else {
+        setSeuRows([]);
+        setSeuError(formatDataLoadError(DATA_MANIFEST.energyReview.seuInventory, seuRes.reason));
+      }
+
+      if (actionRes.status === 'fulfilled') {
+        const val = actionRes.value;
+        const rows = Array.isArray(val)
+          ? val
+          : Array.isArray(val?.actionPlans)
+          ? val.actionPlans
+          : [];
+        setActionPlanRows(rows);
+        setActionPlansError(null);
+      } else {
+        setActionPlanRows([]);
+        setActionPlansError(
+          formatDataLoadError(DATA_MANIFEST.energyReview.actionPlans, actionRes.reason)
+        );
+      }
+    };
+
+    void loadModularRegistries();
+    return () => {
+      isMounted = false;
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
-
-  const seuDataset = getDataset<{ seuRegistry?: any[] }>('seu-registry');
-  const seuRows = Array.isArray(seuDataset?.seuRegistry) ? seuDataset!.seuRegistry! : [];
-  const seuError = getDatasetError('seu-registry');
-  const isDark = theme === 'dark';
 
   const sheets: { id: SheetKey; titleFa: string; sheetName: string; descriptionFa: string; count: number }[] = [
     {
@@ -92,8 +145,15 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
       id: 'Context_SEU_Data',
       titleFa: '۶. شناسنامه مصارف بارز انرژی (SEU)',
       sheetName: 'Context_SEU_Data',
-      descriptionFa: 'تجهیزات بارز، توان نامی (kW)، حامل انرژی، متغیرهای اثرگذار، پتانسیل‌های بهبود و کدهای کنتور',
+      descriptionFa: 'تجهیزات بارز، توان نامی (kW)، حامل انرژی، متغیرهای اثرگذار، پتانسیل‌های بهبود و کدهای کنتور (منبع: seu-inventory.json)',
       count: seuRows.length,
+    },
+    {
+      id: 'Action_Plans',
+      titleFa: '۷. طرح‌های اقدام بهبود (EnOPs)',
+      sheetName: 'Action_Plans',
+      descriptionFa: 'ماتریس طرح‌های اقدام، صرفه‌جویی هدف/محقق‌شده، سرمایه‌گذاری، بازگشت سرمایه و پیشرفت فیزیکی (منبع: action-plans.json)',
+      count: actionPlanRows.length,
     },
   ];
 
@@ -111,6 +171,8 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
         return dataset?.inventorySilos || [];
       case 'Context_SEU_Data':
         return seuRows;
+      case 'Action_Plans':
+        return actionPlanRows;
       default:
         return [];
     }
@@ -231,16 +293,20 @@ export const DatasetViewerModal: React.FC<DatasetViewerModalProps> = ({
 
         {/* جدول نمایش داده‌ها */}
         <div className="flex-1 overflow-auto p-4 sm:px-6 space-y-3">
-          {(dataErrors.length > 0 || (activeSheet === 'Context_SEU_Data' && seuError)) && (
-            <DataErrorBanner
-              title="خطا در بارگذاری فایل‌های پایگاه داده"
-              errors={
-                activeSheet === 'Context_SEU_Data' && seuError
-                  ? [{ filePath: '/data/seu-registry.json', message: seuError }]
-                  : dataErrors.map((e) => ({ filePath: e.filePath, message: e.message }))
-              }
-            />
-          )}
+          {(() => {
+            const modalErrors: DataErrorItem[] =
+              activeSheet === 'Context_SEU_Data' && seuError
+                ? [{ filePath: DATA_MANIFEST.energyReview.seuInventory, message: seuError }]
+                : activeSheet === 'Action_Plans' && actionPlansError
+                ? [{ filePath: DATA_MANIFEST.energyReview.actionPlans, message: actionPlansError }]
+                : dataErrors.map((e) => ({ filePath: e.filePath, message: e.message }));
+            return modalErrors.length > 0 ? (
+              <DataErrorBanner
+                title="خطا در بارگذاری فایل‌های پایگاه داده"
+                errors={modalErrors}
+              />
+            ) : null;
+          })()}
           <div className="enms-table-container">
             <table className="enms-table">
               <thead>

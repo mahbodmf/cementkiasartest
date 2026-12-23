@@ -65,6 +65,8 @@ export interface SchemaDatasetEntry {
   updateFrequency?: string;
   unit?: string;
   schema?: Record<string, SchemaFieldDef>;
+  deprecated?: boolean;
+  replacedBy?: string | string[];
 }
 
 export interface SchemaRegistryPayload {
@@ -87,6 +89,9 @@ export interface DataHubTargetDescriptor {
   schemaKey?: string;
   importMode: DataHubImportMode;
   supportsExcel: boolean;
+  /** نشانگر مسیر قدیمی که جایگزین ماژولار دارد (بدون حذف فیزیکی) */
+  deprecated?: boolean;
+  deprecatedReason?: string;
   /** کلیدهای راهنما برای مسیریابی خودکار فایل آپلودشده */
   matchKeywords: string[];
   /** در صورت داشتن چند فایل مرتبط (مثل بسته جامع اکسل کارخانه) */
@@ -302,17 +307,28 @@ export function buildDataHubCatalog(
     const schemaEntry = schemaDatasets[key];
     const isObjectSchema =
       key === 'organization-context' || key === 'seu-registry';
+    const isDeprecatedCore = isObjectSchema || Boolean(schemaEntry?.deprecated);
+    const deprecatedReason =
+      key === 'organization-context'
+        ? 'منسوخ (Deprecated): در رابط کاربری مصرف نمی‌شود. از مسیرهای ماژولار 02-organization-context/ استفاده کنید.'
+        : key === 'seu-registry'
+        ? 'منسوخ (Deprecated): جایگزین‌شده با 03-energy-review/seu-inventory.json و 03-energy-review/action-plans.json.'
+        : undefined;
+    const baseLabel = schemaEntry?.title || key;
+    const baseDescription = schemaEntry?.description || `دیتاست هسته متصل به ${filePath}`;
     catalog.push({
       key: `core-${key}`,
       group: 'core',
       groupLabel: GROUP_LABELS_FA.core,
-      label: schemaEntry?.title || key,
-      description: schemaEntry?.description || `دیتاست هسته متصل به ${filePath}`,
+      label: isDeprecatedCore ? `${baseLabel} (منسوخ / Deprecated)` : baseLabel,
+      description: deprecatedReason ? `${deprecatedReason} — ${baseDescription}` : baseDescription,
       filePath: schemaEntry?.filePath || filePath,
       storageKey: `enms_hub_override_core_${key}`,
       schemaKey: key,
       importMode: isObjectSchema ? 'json-object' : 'json-array',
       supportsExcel: !isObjectSchema,
+      deprecated: isDeprecatedCore || undefined,
+      deprecatedReason,
       matchKeywords: [
         key,
         ...(schemaEntry?.schema ? Object.keys(schemaEntry.schema) : []),
@@ -420,6 +436,136 @@ export function buildDataHubCatalog(
       importMode: 'json-object',
       supportsExcel: false,
       keywords: ['energy-projects', 'opportunities', 'projects'],
+    },
+    {
+      key: 'mod-org-context-swot',
+      group: 'context',
+      label: 'بافت سازمان و تحلیل SWOT',
+      description: 'منبع اصلی تحلیل SWOT و مسائل درون/برون‌سازمانی در تب بافت سازمان',
+      filePath: DATA_MANIFEST.organizationContext.context,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['swotAnalysis', 'organization-context', 'swot'],
+    },
+    {
+      key: 'mod-energy-policy',
+      group: 'context',
+      label: 'خط‌مشی جامع انرژی',
+      description: 'بیانیه خط‌مشی انرژی سازمان، تعهدات و تاریخچه بازنگری',
+      filePath: DATA_MANIFEST.organizationContext.energyPolicy,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['energy-policy', 'policy'],
+    },
+    {
+      key: 'mod-strategies-bsc',
+      group: 'context',
+      label: 'استراتژی‌ها و کارت امتیازی متوازن (BSC)',
+      description: 'اهداف راهبردی انرژی متصل به آبشار اهداف در تب پروژه‌ها و BSC',
+      filePath: DATA_MANIFEST.organizationContext.strategiesBsc,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['strategies-bsc', 'bsc', 'strategies'],
+    },
+    {
+      key: 'mod-boundary-matrix',
+      group: 'context',
+      label: 'ماتریس محدوده و مرزهای فرآیندی',
+      description: 'تعریف مرزهای فرآیندی و تجهیزات کلیدی هر دپارتمان',
+      filePath: DATA_MANIFEST.organizationContext.boundaryMatrix,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['boundary-matrix', 'processBoundaries'],
+    },
+    {
+      key: 'mod-energy-review-advanced',
+      group: 'review',
+      label: 'داده‌های تکمیلی بازنگری انرژی',
+      description: 'افراد کلیدی، سهم انرژی دپارتمان‌ها، راندمان تجهیزات و پیش‌بینی سالانه',
+      filePath: DATA_MANIFEST.energyReview.advanced,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['energy-review-advanced', 'keyPersonnel', 'energyBreakdown', 'equipmentEfficiency'],
+    },
+    {
+      key: 'mod-departments-equipment',
+      group: 'review',
+      label: 'فهرست دپارتمان‌ها و تجهیزات بازنگری انرژی',
+      description: 'ساختار دپارتمان‌ها و شناسنامه تجهیزات فرآیندی در تب بازنگری انرژی',
+      filePath: DATA_MANIFEST.energyReview.departmentsEquipment,
+      importMode: 'json-array',
+      supportsExcel: true,
+      keywords: ['departments-equipment', 'equipments'],
+    },
+    {
+      key: 'mod-relevant-variables',
+      group: 'review',
+      label: 'بانک متغیرهای مرتبط و عوامل استاتیک (v3.0.0)',
+      description: 'کاتالوگ جامع متغیرهای پویا/ثابت، حساسیت، کنتور آنلاین و بازه کالیبراسیون',
+      filePath: DATA_MANIFEST.energyReview.relevantVariables,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['relevant-variables', 'variables', 'sensitivityFactor'],
+    },
+    {
+      key: 'mod-equipment-benchmarks',
+      group: 'review',
+      label: 'بنچ‌مارک راندمان تجهیزات',
+      description: 'شاخص‌های مقایسه و معیار راندمان تجهیزات کلیدی کارخانه',
+      filePath: DATA_MANIFEST.energyReview.equipmentBenchmarks,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['equipment-benchmarks', 'benchmarks'],
+    },
+    {
+      key: 'mod-efficiency-kpis-config',
+      group: 'review',
+      label: 'پیکربندی کارت‌های KPI راندمان',
+      description: 'تنظیمات کارت‌های شاخص راندمان در بخش فرصت‌های بهینه‌سازی',
+      filePath: DATA_MANIFEST.energyReview.efficiencyKpisConfig,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['efficiency-kpis-config', 'kpiCards'],
+    },
+    {
+      key: 'mod-energy-flow-data',
+      group: 'review',
+      label: 'ترازنامه و جریان انرژی کارخانه',
+      description: 'اطلاعات جریان انرژی کل کارخانه و تفکیک دپارتمان‌ها (نمودار جریان)',
+      filePath: DATA_MANIFEST.energyReview.energyFlowData,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['energy-flow-data', 'plantTotalFlow', 'departmentFlows'],
+    },
+    {
+      key: 'mod-cement-departments-catalog',
+      group: 'review',
+      label: 'کاتالوگ استاندارد دپارتمان‌های صنعت سیمان',
+      description: 'مرجع افزودن دپارتمان جدید و تجهیزات پیش‌فرض در فرم مدیریت دپارتمان',
+      filePath: DATA_MANIFEST.energyReview.cementDepartmentsCatalog,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['cement-departments-catalog', 'catalogDepartments'],
+    },
+    {
+      key: 'mod-committee-charter',
+      group: 'governance',
+      label: 'نظام‌نامه و آیین‌نامه کمیته عالی انرژی',
+      description: 'مقررات، اهداف، اختیارات و ساختار برگزاری جلسات کمیته انرژی',
+      filePath: DATA_MANIFEST.committee.charter,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['committee-charter', 'charter'],
+    },
+    {
+      key: 'mod-committee-members',
+      group: 'governance',
+      label: 'اعضای کمیته انرژی و ماتریس مسئولیت',
+      description: 'فهرست اعضا، سمت سازمانی و نقش در کمیته عالی انرژی',
+      filePath: DATA_MANIFEST.committee.members,
+      importMode: 'json-object',
+      supportsExcel: false,
+      keywords: ['committee-members', 'members'],
     },
     {
       key: 'mod-calendar-holidays',

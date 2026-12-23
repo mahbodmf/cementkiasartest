@@ -7,6 +7,7 @@ import { ElectricalBreakdownSubTab } from './subtabs/electrical-breakdown';
 import { EnpiDashboardView } from './subtabs/enpis/EnpiDashboardView';
 import { DeviationsEventsRegister } from './subtabs/deviations-events';
 import { DataErrorBanner } from '../../components/common/DataErrorBanner';
+import { ParityDiagnosticPanel } from './components/ParityDiagnosticPanel';
 
 interface EnergyPerformanceCoordinatorProps {
   activeSubTab: MonitoringSubTabId;
@@ -153,6 +154,9 @@ export const EnergyPerformanceCoordinator: React.FC<EnergyPerformanceCoordinator
           })}
         </div>
       </div>
+
+      {/* پنل تشخیص تطابق عددی و سلامت منبع بین فایل‌های ریشه و لاگ‌های ۲۵ماهه */}
+      <ParityDiagnosticPanel />
 
       {/* ناحیه رندر محتوای زیرشاخه فعال */}
       {isLoading ? (
